@@ -135,7 +135,8 @@ import {
   resolveScrapMaterialUnit,
   formatWeightKgDetailed,
   formatQuantityDetailed,
-  splitTicketKgAndLiters
+  splitTicketKgAndLiters,
+  getTicketPaidNowAmount
 } from "../../utils/scrapHardwareHelper";
 import {
   CameraTrackStatus,
@@ -262,8 +263,13 @@ export interface CollaboratorPaymentReceipt {
   collaboratorId: string;
   collaboratorName: string;
   amountPaid: number;
-  paymentMethod: "bolsa_familia" | "caminhao_victor" | "dinheiro" | "pix";
+  paymentMethod: "bolsa_familia" | "caminhao_victor" | "dinheiro" | "pix" | "dinheiro_e_pix";
   methodLabel: string;
+  cashAmountPaid?: number;
+  pixAmountPaid?: number;
+  remainingMethodPreference?: "pix_ou_dinheiro" | "pix" | "dinheiro" | "bolsa_familia" | "caminhao_victor";
+  remainingMethodLabel?: string;
+  expectedRemainingDate?: string;
   notes: string;
   previousBalance: number;
   remainingBalance: number;
@@ -307,6 +313,10 @@ export interface CompletedPurchaseTicket {
   discountAmount?: number;
   discountReason?: string;
   totalPaid: number;
+  paidNowAmount?: number;
+  paidNowMethodLabel?: string;
+  remainingToPay?: number;
+  remainingMethodLabel?: string;
   expectedPlantRevenue: number;
   netProfit: number;
   paymentStatus: "pago_na_hora" | "pendente_caderninho" | "coleta_propria_empresa";
@@ -640,6 +650,41 @@ const formatDateIsoToBr = (isoDate: string): string => {
   const parts = isoDate.split("-");
   if (parts.length !== 3) return isoDate;
   return `${parts[2]}/${parts[1]}/${parts[0]}`;
+};
+
+const parseBrlDecimalInput = (raw: string | number): number => {
+  if (typeof raw === "number") return Number.isFinite(raw) ? roundCurrencyBrl(Math.max(0, raw)) : 0;
+  const cleaned = String(raw || "")
+    .replace(/R\$/gi, "")
+    .replace(/\s+/g, "")
+    .trim();
+  if (!cleaned) return 0;
+  const normalized =
+    cleaned.includes(",") && cleaned.includes(".")
+      ? cleaned.replace(/\./g, "").replace(",", ".")
+      : cleaned.replace(",", ".");
+  const parsed = parseFloat(normalized);
+  return Number.isFinite(parsed) && parsed > 0 ? roundCurrencyBrl(parsed) : 0;
+};
+
+const REMAINING_METHOD_LABELS: Record<
+  "pix_ou_dinheiro" | "pix" | "dinheiro" | "bolsa_familia" | "caminhao_victor",
+  string
+> = {
+  pix_ou_dinheiro: "Pix ou Dinheiro",
+  pix: "Pix",
+  dinheiro: "Dinheiro",
+  bolsa_familia: "Bolsa Família (Dia 30 / NIS 9)",
+  caminhao_victor: "Fechamento Toneladas da Usina"
+};
+
+const getRelativeBrDateLabel = (offsetDays: number): string => {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const yyyy = d.getFullYear();
+  return `${dd}/${mm}/${yyyy}`;
 };
 
 // Colaborador padrão para lançamentos internos da própria equipe da empresa
@@ -1474,10 +1519,20 @@ export function GlassBarcodeScannerCart({
   const [scaleSellPricePerKgInput, setScaleSellPricePerKgInput] = useState<string>(
     () => (typeof initialScrapDraft.scaleSellPricePerKgInput === "string" ? initialScrapDraft.scaleSellPricePerKgInput : "")
   );
-  const [scaleSettlementMode, setScaleSettlementMode] = useState<"pago_dinheiro" | "pago_pix" | "caderninho" | "so_estoque">(() => {
+  const [scaleSettlementMode, setScaleSettlementMode] = useState<
+    "pago_dinheiro" | "pago_pix" | "parcial" | "caderninho" | "so_estoque"
+  >(() => {
     const m = initialScrapDraft.scaleSettlementMode;
-    return m === "pago_dinheiro" || m === "pago_pix" || m === "caderninho" || m === "so_estoque" ? m : "pago_dinheiro";
+    return m === "pago_dinheiro" || m === "pago_pix" || m === "parcial" || m === "caderninho" || m === "so_estoque"
+      ? m
+      : "pago_dinheiro";
   });
+  const [scrapPartialPaidInput, setScrapPartialPaidInput] = useState<string>("");
+  const [scrapPartialNowMethod, setScrapPartialNowMethod] = useState<"dinheiro" | "pix">("dinheiro");
+  const [scrapPartialRemainingPref, setScrapPartialRemainingPref] = useState<
+    "pix_ou_dinheiro" | "pix" | "dinheiro" | "bolsa_familia" | "caminhao_victor"
+  >("pix_ou_dinheiro");
+  const [scrapPartialDueDate, setScrapPartialDueDate] = useState<string>("");
   const [scrapWeightDrafts, setScrapWeightDrafts] = useState<Record<string, string>>(
     () => (initialScrapDraft.scrapWeightDrafts && typeof initialScrapDraft.scrapWeightDrafts === "object" ? initialScrapDraft.scrapWeightDrafts : {})
   );
@@ -1928,9 +1983,41 @@ export function GlassBarcodeScannerCart({
   const [isCompressingDraftPhoto, setIsCompressingDraftPhoto] = useState<boolean>(false);
 
   const [payingCollab, setPayingCollab] = useState<CollaboratorAccount | null>(null);
-  const [payAmount, setPayAmount] = useState<number>(0);
-  const [payMethod, setPayMethod] = useState<"bolsa_familia" | "caminhao_victor" | "dinheiro" | "pix">("bolsa_familia");
-  const [payNotes, setPayNotes] = useState<string>("Acerto mensal: Bolsa Família (Dia 30 / NIS 9)");
+  const [payAmountInput, setPayAmountInput] = useState<string>("0,00");
+  const [payMethod, setPayMethod] = useState<"dinheiro" | "pix" | "dinheiro_e_pix" | "bolsa_familia" | "caminhao_victor">("dinheiro");
+  const [payCashSplitInput, setPayCashSplitInput] = useState<string>("");
+  const [payPixSplitInput, setPayPixSplitInput] = useState<string>("");
+  const [payRemainingMethod, setPayRemainingMethod] = useState<
+    "pix_ou_dinheiro" | "pix" | "dinheiro" | "bolsa_familia" | "caminhao_victor"
+  >("pix_ou_dinheiro");
+  const [payRemainingDueDate, setPayRemainingDueDate] = useState<string>("");
+  const [payNotes, setPayNotes] = useState<string>("");
+
+  const [glassCheckoutPayMethod, setGlassCheckoutPayMethod] = useState<"dinheiro" | "pix">("dinheiro");
+  const [glassPartialMode, setGlassPartialMode] = useState<boolean>(false);
+  const [glassPartialPaidInput, setGlassPartialPaidInput] = useState<string>("");
+  const [glassPartialNowMethod, setGlassPartialNowMethod] = useState<"dinheiro" | "pix">("dinheiro");
+  const [glassPartialRemainingPref, setGlassPartialRemainingPref] = useState<
+    "pix_ou_dinheiro" | "pix" | "dinheiro" | "bolsa_familia" | "caminhao_victor"
+  >("pix_ou_dinheiro");
+  const [glassPartialDueDate, setGlassPartialDueDate] = useState<string>("");
+
+  const openSettlementModal = (collab: CollaboratorAccount, suggestedAmount?: number) => {
+    const baseAmt =
+      typeof suggestedAmount === "number" && suggestedAmount > 0
+        ? suggestedAmount
+        : collab.balancePending > 0
+        ? collab.balancePending
+        : 10;
+    setPayingCollab(collab);
+    setPayAmountInput(roundCurrencyBrl(baseAmt).toFixed(2).replace(".", ","));
+    setPayMethod("dinheiro");
+    setPayCashSplitInput("");
+    setPayPixSplitInput("");
+    setPayRemainingMethod("pix_ou_dinheiro");
+    setPayRemainingDueDate(collab.agreedPaymentDate || "");
+    setPayNotes("");
+  };
 
   const savedBottleEditDraftRef = useRef<{ editingBottle: CatalogBottleItem; editingWeightGramsInput: string; isRegisteringNew: boolean } | null>(
     loadPersistedJson<{ editingBottle: CatalogBottleItem; editingWeightGramsInput: string; isRegisteringNew: boolean } | null>("pdv_dw_bottle_edit_draft_v1", null)
@@ -3393,7 +3480,11 @@ export function GlassBarcodeScannerCart({
     bonusAmount = 0,
     bonusReason = "",
     discountAmount = 0,
-    discountReason = ""
+    discountReason = "",
+    partialPaidNow = 0,
+    partialNowMethod = "dinheiro",
+    partialRemainingPref = "pix_ou_dinheiro",
+    partialDueDate = ""
   }: {
     entries: {
       material: OtherScrapMaterial;
@@ -3405,11 +3496,15 @@ export function GlassBarcodeScannerCart({
     collabChoiceId: string;
     collabMode?: "cadastrado" | "sem_nome" | "nome_avulso";
     customName?: string;
-    mode: "pago_dinheiro" | "pago_pix" | "caderninho" | "so_estoque";
+    mode: "pago_dinheiro" | "pago_pix" | "parcial" | "caderninho" | "so_estoque";
     bonusAmount?: number;
     bonusReason?: string;
     discountAmount?: number;
     discountReason?: string;
+    partialPaidNow?: number;
+    partialNowMethod?: "dinheiro" | "pix";
+    partialRemainingPref?: "pix_ou_dinheiro" | "pix" | "dinheiro" | "bolsa_familia" | "caminhao_victor";
+    partialDueDate?: string;
   }) => {
     const validEntries = entries.filter((e) => e.weightKg > 0 || e.units > 0);
     if (validEntries.length === 0) return false;
@@ -3432,7 +3527,22 @@ export function GlassBarcodeScannerCart({
       roundCurrencyBrl(subtotalAmount + cleanBonus - cleanDiscount)
     );
 
-    const isCaderninhoRequested = mode === "caderninho";
+    const isPartialMode = mode === "parcial";
+    const clampedPartialPaid = isPartialMode
+      ? Math.min(netTotalAmount, Math.max(0, roundCurrencyBrl(partialPaidNow || 0)))
+      : 0;
+    const partialRemainingAmt = isPartialMode
+      ? Math.max(0, roundCurrencyBrl(netTotalAmount - clampedPartialPaid))
+      : 0;
+
+    if (isPartialMode && clampedPartialPaid <= 0 && netTotalAmount > 0) {
+      if (showNotification) {
+        showNotification("Digite quanto está pagando agora (ex: R$ 6,00) ou selecione Caderninho.", "warning");
+      }
+      return false;
+    }
+
+    const isCaderninhoRequested = mode === "caderninho" || (isPartialMode && partialRemainingAmt > 0);
     const resolved = resolveScrapCollaboratorTarget({
       collabChoiceId,
       collabMode,
@@ -3442,7 +3552,12 @@ export function GlassBarcodeScannerCart({
 
     if (isCaderninhoRequested && !resolved.matchedCollab) {
       if (showNotification) {
-        showNotification("Para anotar no Caderninho, escolha um colaborador ou digite o nome dele!", "warning");
+        showNotification(
+          isPartialMode
+            ? "Para deixar restante pendente no Caderninho, escolha um colaborador ou digite o nome dele!"
+            : "Para anotar no Caderninho, escolha um colaborador ou digite o nome dele!",
+          "warning"
+        );
       }
       return false;
     }
@@ -3467,7 +3582,24 @@ export function GlassBarcodeScannerCart({
     );
 
     const isFounder = resolved.isFounder;
-    const paidNow = !isFounder && (mode === "pago_dinheiro" || mode === "pago_pix");
+    const effectivePaidNowAmt = isFounder
+      ? 0
+      : mode === "pago_dinheiro" || mode === "pago_pix"
+      ? netTotalAmount
+      : isPartialMode
+      ? clampedPartialPaid
+      : 0;
+    const effectiveRemainingAmt = isFounder ? 0 : Math.max(0, roundCurrencyBrl(netTotalAmount - effectivePaidNowAmt));
+    const paidFullNow = !isFounder && effectivePaidNowAmt > 0 && effectiveRemainingAmt === 0;
+    const paidNowMethodLabel =
+      effectivePaidNowAmt <= 0
+        ? undefined
+        : mode === "pago_pix" || (isPartialMode && partialNowMethod === "pix")
+        ? "Pix"
+        : "Dinheiro";
+    const cleanRemainingMethodLabel =
+      effectiveRemainingAmt > 0 ? REMAINING_METHOD_LABELS[partialRemainingPref] || "Pix ou Dinheiro" : undefined;
+    const cleanDueDate = partialDueDate.trim();
     const shouldGenerateReceipt =
       isFounder || (mode !== "so_estoque" && (netTotalAmount > 0 || subtotalAmount > 0 || cleanDiscount > 0 || cleanBonus > 0));
 
@@ -3484,8 +3616,8 @@ export function GlassBarcodeScannerCart({
         return listWithNew.map((c) => {
           if (c.id !== targetCollab.id) return c;
           const newDeliveries = c.totalDeliveries + 1;
-          const newWeight = Number((c.totalWeightKg + totalWeightKg).toFixed(3));
-          const newEarned = Number((c.totalEarned + netTotalAmount).toFixed(2));
+          const newWeight = roundWeightKg(c.totalWeightKg + totalWeightKg);
+          const newEarned = roundCurrencyBrl(c.totalEarned + netTotalAmount);
           if (c.isFounder) {
             return {
               ...c,
@@ -3497,9 +3629,8 @@ export function GlassBarcodeScannerCart({
               balancePending: 0
             };
           }
-          const addedPaid = paidNow ? netTotalAmount : 0;
-          const newPaid = Number((c.totalPaid + addedPaid).toFixed(2));
-          const newPending = Math.max(0, Number((newEarned - newPaid).toFixed(2)));
+          const newPaid = roundCurrencyBrl(c.totalPaid + effectivePaidNowAmt);
+          const newPending = Math.max(0, roundCurrencyBrl(newEarned - newPaid));
           return {
             ...c,
             totalDeliveries: newDeliveries,
@@ -3507,7 +3638,9 @@ export function GlassBarcodeScannerCart({
             totalWeightKg: newWeight,
             totalEarned: newEarned,
             totalPaid: newPaid,
-            balancePending: newPending
+            balancePending: newPending,
+            agreedPaymentDate:
+              effectiveRemainingAmt > 0 && cleanDueDate ? cleanDueDate : c.agreedPaymentDate
           };
         });
       });
@@ -3517,12 +3650,12 @@ export function GlassBarcodeScannerCart({
     if (shouldGenerateReceipt) {
       const paymentStatus: CompletedPurchaseTicket["paymentStatus"] = isFounder
         ? "coleta_propria_empresa"
-        : paidNow
+        : paidFullNow
         ? "pago_na_hora"
         : "pendente_caderninho";
 
       const ticketId = `ticket_scrap_${Date.now()}`;
-      const pdvEventId = paidNow && netTotalAmount > 0 ? `pdv_fv_scrap_${ticketId}` : undefined;
+      const pdvEventId = effectivePaidNowAmt > 0 ? `pdv_fv_scrap_${ticketId}` : undefined;
 
       const ticket: CompletedPurchaseTicket = {
         id: ticketId,
@@ -3558,12 +3691,16 @@ export function GlassBarcodeScannerCart({
         discountAmount: cleanDiscount > 0 ? cleanDiscount : undefined,
         discountReason: discountReason.trim() || undefined,
         totalPaid: isFounder ? 0 : netTotalAmount,
+        paidNowAmount: isFounder ? 0 : effectivePaidNowAmt,
+        paidNowMethodLabel,
+        remainingToPay: isFounder ? 0 : effectiveRemainingAmt,
+        remainingMethodLabel: cleanRemainingMethodLabel,
         expectedPlantRevenue: 0,
         netProfit: 0,
         paymentStatus,
         agreedPaymentDateSnapshot:
           paymentStatus === "pendente_caderninho"
-            ? getCollaboratorAgreedPaymentDate(resolved.matchedCollab)
+            ? cleanDueDate || getCollaboratorAgreedPaymentDate(resolved.matchedCollab)
             : undefined,
         sellPricePerTonUsed: activeSellPricePerTon
       };
@@ -3571,16 +3708,20 @@ export function GlassBarcodeScannerCart({
       setPurchaseHistory((prev) => [ticket, ...prev.slice(0, 149)]);
       setLastPurchaseReceipt(ticket);
 
-      if (syncToPdvCash && onSyncFinancialEventToPDV && pdvEventId && netTotalAmount > 0) {
+      if (syncToPdvCash && onSyncFinancialEventToPDV && pdvEventId && effectivePaidNowAmt > 0) {
         const itemsSummary = validEntries
           .map((e) => `${e.material.name} (${formatQuantityDetailed(e.weightKg, resolveScrapMaterialUnit(e.material))})`)
           .join(" + ");
+        const partialTag =
+          effectiveRemainingAmt > 0
+            ? ` [Entrada R$ ${effectivePaidNowAmt.toFixed(2).replace(".", ",")} / Resta R$ ${effectiveRemainingAmt.toFixed(2).replace(".", ",")}]`
+            : "";
         onSyncFinancialEventToPDV({
           id: pdvEventId,
           type: "saida",
-          amount: netTotalAmount,
-          description: `COMPRA RECICLAGEM: ${resolved.displayName.toUpperCase()} — ${itemsSummary}`,
-          paymentMethod: mode === "pago_pix" ? "pix" : "dinheiro",
+          amount: effectivePaidNowAmt,
+          description: `COMPRA RECICLAGEM: ${resolved.displayName.toUpperCase()} — ${itemsSummary}${partialTag}`,
+          paymentMethod: paidNowMethodLabel === "Pix" ? "pix" : "dinheiro",
           category: "despesa",
           clientName: resolved.displayName
         });
@@ -3605,8 +3746,10 @@ export function GlassBarcodeScannerCart({
         );
       } else if (shouldGenerateReceipt) {
         speakYardAnnouncement(
-          paidNow
-            ? `Recibo fechado para ${targetSpoken}. ${spokenQtySummary}. Total pago: ${formatCurrencyPtBrForSpeech(netTotalAmount)}.`
+          paidFullNow
+            ? `Recibo fechado para ${targetSpoken}. ${spokenQtySummary}. Total pago: ${formatCurrencyPtBrForSpeech(effectivePaidNowAmt)}.`
+            : effectivePaidNowAmt > 0
+            ? `Entrada paga para ${targetSpoken}: ${formatCurrencyPtBrForSpeech(effectivePaidNowAmt)}. Falta pagar ${formatCurrencyPtBrForSpeech(effectiveRemainingAmt)}.`
             : `Anotado no caderninho de ${targetSpoken}. ${spokenQtySummary}, valor ${formatCurrencyPtBrForSpeech(netTotalAmount)}.`
         );
       } else {
@@ -3624,9 +3767,14 @@ export function GlassBarcodeScannerCart({
           ? `${validEntries.length} materiais (${qtyText})`
           : `${validEntries[0].material.emoji} ${validEntries[0].material.name} (${formatQuantityDetailed(validEntries[0].weightKg, resolveScrapMaterialUnit(validEntries[0].material))})`;
       if (shouldGenerateReceipt && !isFounder) {
-        if (paidNow) {
+        if (paidFullNow) {
           showNotification(
-            `Recibo fechado! ${countLabel} • Pago R$ ${netTotalAmount.toFixed(2).replace(".", ",")} (${resolved.displayName})! 💵✅`,
+            `Recibo fechado! ${countLabel} • Pago R$ ${effectivePaidNowAmt.toFixed(2).replace(".", ",")} (${paidNowMethodLabel || "Dinheiro"}) — ${resolved.displayName}! 💵✅`,
+            "success"
+          );
+        } else if (effectivePaidNowAmt > 0) {
+          showNotification(
+            `Recibo fechado! Pago agora R$ ${effectivePaidNowAmt.toFixed(2).replace(".", ",")} (${paidNowMethodLabel}) • Falta pagar R$ ${effectiveRemainingAmt.toFixed(2).replace(".", ",")} (${cleanRemainingMethodLabel})! 💸✅`,
             "success"
           );
         } else {
@@ -3651,7 +3799,11 @@ export function GlassBarcodeScannerCart({
     collabMode,
     customName,
     mode,
-    addWeightToStock
+    addWeightToStock,
+    partialPaidNow,
+    partialNowMethod,
+    partialRemainingPref,
+    partialDueDate
   }: {
     material: OtherScrapMaterial;
     weightKg: number;
@@ -3660,8 +3812,12 @@ export function GlassBarcodeScannerCart({
     collabId: string;
     collabMode?: "cadastrado" | "sem_nome" | "nome_avulso";
     customName?: string;
-    mode: "pago_dinheiro" | "pago_pix" | "caderninho" | "so_estoque";
+    mode: "pago_dinheiro" | "pago_pix" | "parcial" | "caderninho" | "so_estoque";
     addWeightToStock: boolean;
+    partialPaidNow?: number;
+    partialNowMethod?: "dinheiro" | "pix";
+    partialRemainingPref?: "pix_ou_dinheiro" | "pix" | "dinheiro" | "bolsa_familia" | "caminhao_victor";
+    partialDueDate?: string;
   }) => {
     return commitScrapItemsWithAdjustments({
       entries: [
@@ -3676,7 +3832,11 @@ export function GlassBarcodeScannerCart({
       collabChoiceId: collabId,
       collabMode,
       customName,
-      mode
+      mode,
+      partialPaidNow,
+      partialNowMethod,
+      partialRemainingPref,
+      partialDueDate
     });
   };
 
@@ -3692,7 +3852,7 @@ export function GlassBarcodeScannerCart({
       return;
     }
 
-    registerScrapPurchaseForCollaborator({
+    const ok = registerScrapPurchaseForCollaborator({
       material: selectedScaleMaterial,
       weightKg: totalWeightToAddKg,
       units: unitsToAdd,
@@ -3701,12 +3861,21 @@ export function GlassBarcodeScannerCart({
       collabMode: scrapCollabMode,
       customName: scrapCustomCollabName,
       mode: scaleSettlementMode,
-      addWeightToStock: true
+      addWeightToStock: true,
+      partialPaidNow: parseBrlDecimalInput(scrapPartialPaidInput),
+      partialNowMethod: scrapPartialNowMethod,
+      partialRemainingPref: scrapPartialRemainingPref,
+      partialDueDate: scrapPartialDueDate
     });
 
-    setScaleGrossInput("");
-    setScaleUnitsInput("");
-    setScaleQueueReadings([]);
+    if (ok) {
+      setScaleGrossInput("");
+      setScaleUnitsInput("");
+      setScaleQueueReadings([]);
+      if (scaleSettlementMode === "parcial") {
+        setScrapPartialPaidInput("");
+      }
+    }
   };
 
   const handleSelectMaterialForScale = (materialId: string) => {
@@ -4159,8 +4328,9 @@ export function GlassBarcodeScannerCart({
         folder.totalWeightKg = roundWeightKg(folder.totalWeightKg + (tk.totalWeightKg || 0));
         if (!tk.isFounder) {
           folder.totalBoughtAmount = roundCurrencyBrl(folder.totalBoughtAmount + (tk.totalPaid || 0));
-          if (tk.paymentStatus === "pago_na_hora") {
-            folder.totalPaidDirectAmount = roundCurrencyBrl(folder.totalPaidDirectAmount + (tk.totalPaid || 0));
+          const paidNow = getTicketPaidNowAmount(tk);
+          if (paidNow > 0) {
+            folder.totalPaidDirectAmount = roundCurrencyBrl(folder.totalPaidDirectAmount + paidNow);
           }
         }
       }
@@ -4921,18 +5091,54 @@ export function GlassBarcodeScannerCart({
   };
 
   // Finalizar compra / entrega do carrinho
-  const handleFinalizeTicket = (settlementMode: "pendente_caderninho" | "pago_na_hora") => {
+  const handleFinalizeTicket = (settlementMode: "pendente_caderninho" | "pago_na_hora" | "parcial") => {
     if (cart.length === 0) {
       if (showNotification) showNotification("O carrinho está vazio! Adicione garrafas.", "warning");
       return;
     }
 
+    const isFounder = !!activeCollab.isFounder;
+    const totalBuy = roundCurrencyBrl(cartTotals.totalBuyCost || 0);
+    const isPartial = !isFounder && settlementMode === "parcial";
+    const clampedPartialPaid = isPartial
+      ? Math.min(totalBuy, Math.max(0, roundCurrencyBrl(parseBrlDecimalInput(glassPartialPaidInput))))
+      : 0;
+
+    if (isPartial && clampedPartialPaid <= 0 && totalBuy > 0) {
+      if (showNotification) {
+        showNotification("Digite quanto está pagando agora (ex: R$ 6,00)!", "warning");
+      }
+      return;
+    }
+
+    const effectivePaidNowAmt = isFounder
+      ? 0
+      : settlementMode === "pago_na_hora"
+      ? totalBuy
+      : isPartial
+      ? clampedPartialPaid
+      : 0;
+    const effectiveRemainingAmt = isFounder ? 0 : Math.max(0, roundCurrencyBrl(totalBuy - effectivePaidNowAmt));
+    const paidFullNow = !isFounder && effectivePaidNowAmt > 0 && effectiveRemainingAmt === 0;
+    const paidNowMethodLabel =
+      effectivePaidNowAmt <= 0
+        ? undefined
+        : isPartial
+        ? glassPartialNowMethod === "pix"
+          ? "Pix"
+          : "Dinheiro"
+        : glassCheckoutPayMethod === "pix"
+        ? "Pix"
+        : "Dinheiro";
+    const cleanRemainingMethodLabel =
+      effectiveRemainingAmt > 0 ? REMAINING_METHOD_LABELS[glassPartialRemainingPref] || "Pix ou Dinheiro" : undefined;
+    const cleanGlassDueDate = glassPartialDueDate.trim();
+
     markLocalYardMutation();
 
-    const isFounder = !!activeCollab.isFounder;
     const paymentStatus: CompletedPurchaseTicket["paymentStatus"] = isFounder
       ? "coleta_propria_empresa"
-      : settlementMode === "pago_na_hora"
+      : paidFullNow
       ? "pago_na_hora"
       : "pendente_caderninho";
 
@@ -4964,7 +5170,7 @@ export function GlassBarcodeScannerCart({
           const newDeliveries = collab.totalDeliveries + 1;
           const newBottles = collab.totalBottles + cartTotals.totalBottles;
           const newWeight = roundWeightKg(collab.totalWeightKg + cartTotals.totalWeightKg);
-          const earnedDelta = collab.isFounder ? cartTotals.totalRevenue : cartTotals.totalBuyCost;
+          const earnedDelta = collab.isFounder ? cartTotals.totalRevenue : totalBuy;
           const newEarned = roundCurrencyBrl(collab.totalEarned + earnedDelta);
 
           if (collab.isFounder) {
@@ -4979,9 +5185,8 @@ export function GlassBarcodeScannerCart({
               balancePending: 0
             };
           } else {
-            // Colaborador Parceiro: se pagou na hora, soma no pago; se pendente, soma no saldo a pagar!
-            const addedPaid = settlementMode === "pago_na_hora" ? cartTotals.totalBuyCost : 0;
-            const newPaid = roundCurrencyBrl(collab.totalPaid + addedPaid);
+            // Colaborador Parceiro: soma valor pago agora (total ou entrada parcial) e deixa restante no saldo
+            const newPaid = roundCurrencyBrl(collab.totalPaid + effectivePaidNowAmt);
             const newPending = roundCurrencyBrl(Math.max(0, newEarned - newPaid));
 
             return {
@@ -4991,7 +5196,9 @@ export function GlassBarcodeScannerCart({
               totalWeightKg: newWeight,
               totalEarned: newEarned,
               totalPaid: newPaid,
-              balancePending: Math.max(0, newPending)
+              balancePending: Math.max(0, newPending),
+              agreedPaymentDate:
+                effectiveRemainingAmt > 0 && cleanGlassDueDate ? cleanGlassDueDate : collab.agreedPaymentDate
             };
           }
         }
@@ -5001,7 +5208,7 @@ export function GlassBarcodeScannerCart({
 
     // 3. Salvar tíquete no histórico
     const glassTicketId = `ticket_${Date.now()}`;
-    const glassPdvEventId = !isFounder && settlementMode === "pago_na_hora" && cartTotals.totalBuyCost > 0
+    const glassPdvEventId = !isFounder && effectivePaidNowAmt > 0
       ? `pdv_fv_buy_${glassTicketId}`
       : undefined;
 
@@ -5023,28 +5230,40 @@ export function GlassBarcodeScannerCart({
       })),
       totalBottles: cartTotals.totalBottles,
       totalWeightKg: cartTotals.totalWeightKg,
-      subtotalAmount: isFounder ? cartTotals.totalRevenue : cartTotals.totalBuyCost,
-      totalPaid: isFounder ? 0 : cartTotals.totalBuyCost,
+      subtotalAmount: isFounder ? cartTotals.totalRevenue : totalBuy,
+      totalPaid: isFounder ? 0 : totalBuy,
+      paidNowAmount: isFounder ? 0 : effectivePaidNowAmt,
+      paidNowMethodLabel,
+      remainingToPay: isFounder ? 0 : effectiveRemainingAmt,
+      remainingMethodLabel: cleanRemainingMethodLabel,
       expectedPlantRevenue: cartTotals.totalRevenue,
       netProfit: isFounder ? cartTotals.totalRevenue : cartTotals.netProfit,
       paymentStatus,
       agreedPaymentDateSnapshot:
-        paymentStatus === "pendente_caderninho" ? getCollaboratorAgreedPaymentDate(activeCollab) : undefined,
+        paymentStatus === "pendente_caderninho"
+          ? cleanGlassDueDate || getCollaboratorAgreedPaymentDate(activeCollab)
+          : undefined,
       sellPricePerTonUsed: activeSellPricePerTon
     };
 
     setPurchaseHistory((prev) => [ticket, ...prev.slice(0, 149)]);
     setLastPurchaseReceipt(ticket);
     setShowCheckoutModal(false);
+    setGlassPartialMode(false);
+    setGlassPartialPaidInput("");
 
-    // 3.5 Integra pagamento feito na hora no portão com Caixa & Relatórios do PDV
-    if (syncToPdvCash && onSyncFinancialEventToPDV && glassPdvEventId && ticket.totalPaid > 0) {
+    // 3.5 Integra pagamento feito na hora no portão (total ou entrada parcial) com Caixa & Relatórios do PDV
+    if (syncToPdvCash && onSyncFinancialEventToPDV && glassPdvEventId && effectivePaidNowAmt > 0) {
+      const partialNote =
+        effectiveRemainingAmt > 0
+          ? ` [Entrada R$ ${effectivePaidNowAmt.toFixed(2).replace(".", ",")} / Resta R$ ${effectiveRemainingAmt.toFixed(2).replace(".", ",")}]`
+          : "";
       onSyncFinancialEventToPDV({
         id: glassPdvEventId,
         type: "saida",
-        amount: ticket.totalPaid,
-        description: `COMPRA VIDROS PORTÃO: ${activeCollab.name.toUpperCase()} (${ticket.totalBottles} un / ${formatWeightKgDetailed(ticket.totalWeightKg)} kg)`,
-        paymentMethod: "dinheiro",
+        amount: effectivePaidNowAmt,
+        description: `COMPRA VIDROS PORTÃO: ${activeCollab.name.toUpperCase()} (${ticket.totalBottles} un / ${formatWeightKgDetailed(ticket.totalWeightKg)} kg)${partialNote}`,
+        paymentMethod: paidNowMethodLabel === "Pix" ? "pix" : "dinheiro",
         category: "despesa",
         clientName: activeCollab.name
       });
@@ -5057,13 +5276,15 @@ export function GlassBarcodeScannerCart({
     if (voiceAnnouncerEnabled) {
       if (isFounder) {
         speakYardAnnouncement(
-          `Vidros lançados em coleta própria para ${activeCollab.name}. ${ticket.totalBottles} garrafas, ${formatWeightKgForSpeech(ticket.totalWeightKg)}, economia de ${formatCurrencyPtBrForSpeech(cartTotals.totalBuyCost)}.`
+          `Vidros lançados em coleta própria para ${activeCollab.name}. ${ticket.totalBottles} garrafas, ${formatWeightKgForSpeech(ticket.totalWeightKg)}, economia de ${formatCurrencyPtBrForSpeech(totalBuy)}.`
         );
       } else {
         speakYardAnnouncement(
-          settlementMode === "pago_na_hora"
-            ? `Compra de vidros paga para ${activeCollab.name}. Total: ${formatCurrencyPtBrForSpeech(ticket.totalPaid)}.`
-            : `Vidros anotados no caderninho de ${activeCollab.name}. Total: ${formatCurrencyPtBrForSpeech(ticket.totalPaid)}.`
+          paidFullNow
+            ? `Compra de vidros paga para ${activeCollab.name}. Total: ${formatCurrencyPtBrForSpeech(effectivePaidNowAmt)}.`
+            : effectivePaidNowAmt > 0
+            ? `Entrada paga para ${activeCollab.name}: ${formatCurrencyPtBrForSpeech(effectivePaidNowAmt)}. Falta pagar ${formatCurrencyPtBrForSpeech(effectiveRemainingAmt)}.`
+            : `Vidros anotados no caderninho de ${activeCollab.name}. Total: ${formatCurrencyPtBrForSpeech(totalBuy)}.`
         );
       }
     }
@@ -5074,34 +5295,47 @@ export function GlassBarcodeScannerCart({
           `Coleta Própria Registrada! +${cartTotals.totalBottles} garrafas (+${formatWeightKgDetailed(cartTotals.totalWeightKg)}kg) somadas para a carga do caminhão! 👑🚚`,
           "success"
         );
-      } else if (settlementMode === "pago_na_hora") {
+      } else if (paidFullNow) {
         showNotification(
-          `Compra paga na hora: R$ ${cartTotals.totalBuyCost.toFixed(2)} para ${activeCollab.name}! 💵✅`,
+          `Compra paga na hora (${paidNowMethodLabel}): R$ ${effectivePaidNowAmt.toFixed(2).replace(".", ",")} para ${activeCollab.name}! 💵✅`,
+          "success"
+        );
+      } else if (effectivePaidNowAmt > 0) {
+        showNotification(
+          `Compra registrada! Pago agora R$ ${effectivePaidNowAmt.toFixed(2).replace(".", ",")} (${paidNowMethodLabel}) • Falta pagar R$ ${effectiveRemainingAmt.toFixed(2).replace(".", ",")}! 💸✅`,
           "success"
         );
       } else {
         showNotification(
-          `Lançado no Caderninho: R$ ${cartTotals.totalBuyCost.toFixed(2)} a pagar para ${activeCollab.name}! 📖✍️`,
+          `Lançado no Caderninho: R$ ${totalBuy.toFixed(2).replace(".", ",")} a pagar para ${activeCollab.name}! 📖✍️`,
           "info"
         );
       }
     }
   };
 
-  // Registrar pagamento / acerto de colaborador
+  // Registrar pagamento / acerto de colaborador com cálculo automático preciso
   const handleExecuteCollaboratorPayment = () => {
     if (!payingCollab) return;
-    const amount = Number(payAmount);
+    const isSplitCashPix = payMethod === "dinheiro_e_pix";
+    const cashSplitAmt = isSplitCashPix ? parseBrlDecimalInput(payCashSplitInput) : 0;
+    const pixSplitAmt = isSplitCashPix ? parseBrlDecimalInput(payPixSplitInput) : 0;
+    const amount = isSplitCashPix
+      ? roundCurrencyBrl(cashSplitAmt + pixSplitAmt)
+      : parseBrlDecimalInput(payAmountInput);
+
     if (amount <= 0) {
-      if (showNotification) showNotification("Digite um valor válido de pagamento.", "warning");
+      if (showNotification) showNotification("Digite um valor válido para pagar agora (ex: R$ 6,00).", "warning");
       return;
     }
 
-    const prevPending = payingCollab.balancePending;
-    const newPaid = payingCollab.totalPaid + amount;
-    const remaining = Math.max(0, prevPending - amount);
+    const prevPending = roundCurrencyBrl(payingCollab.balancePending || 0);
+    const newPaid = roundCurrencyBrl((payingCollab.totalPaid || 0) + amount);
+    const remaining = Math.max(0, roundCurrencyBrl(prevPending - amount));
+    const cleanDueDate = payRemainingDueDate.trim();
+    const remainingMethodLbl = remaining > 0 ? REMAINING_METHOD_LABELS[payRemainingMethod] : undefined;
 
-    // Atualiza saldo no caderninho
+    // Atualiza saldo (e data combinada se houver restante com data prevista) no caderninho
     markLocalYardMutation();
     setCollaborators((prev) =>
       prev.map((c) =>
@@ -5109,7 +5343,8 @@ export function GlassBarcodeScannerCart({
           ? {
               ...c,
               totalPaid: newPaid,
-              balancePending: remaining
+              balancePending: remaining,
+              agreedPaymentDate: remaining > 0 && cleanDueDate ? cleanDueDate : c.agreedPaymentDate
             }
           : c
       )
@@ -5118,14 +5353,15 @@ export function GlassBarcodeScannerCart({
     const methodLabels: Record<string, string> = {
       bolsa_familia: "📅 Bolsa Família (Dia 30 / NIS 9)",
       caminhao_victor: "🚚 Fechamento Toneladas da Usina",
-      dinheiro: "💵 Dinheiro em Mãos",
-      pix: "💳 Pix"
+      dinheiro: "💵 Dinheiro",
+      pix: "📱 Pix",
+      dinheiro_e_pix: `💵 Dinheiro R$ ${cashSplitAmt.toFixed(2).replace(".", ",")} + 📱 Pix R$ ${pixSplitAmt.toFixed(2).replace(".", ",")}`
     };
 
     const payId = `pay_${Date.now()}`;
     const payPdvEventId = `pdv_fv_pay_${payId}`;
 
-    // Salva comprovante
+    // Salva comprovante completo
     const receipt: CollaboratorPaymentReceipt = {
       id: payId,
       timestamp: new Date().toLocaleString("pt-BR"),
@@ -5134,7 +5370,14 @@ export function GlassBarcodeScannerCart({
       amountPaid: amount,
       paymentMethod: payMethod,
       methodLabel: methodLabels[payMethod] || payMethod,
-      notes: payNotes,
+      cashAmountPaid:
+        payMethod === "dinheiro" ? amount : isSplitCashPix ? cashSplitAmt : undefined,
+      pixAmountPaid:
+        payMethod === "pix" ? amount : isSplitCashPix ? pixSplitAmt : undefined,
+      remainingMethodPreference: remaining > 0 ? payRemainingMethod : undefined,
+      remainingMethodLabel: remainingMethodLbl,
+      expectedRemainingDate: remaining > 0 && cleanDueDate ? cleanDueDate : undefined,
+      notes: payNotes.trim(),
       previousBalance: prevPending,
       remainingBalance: remaining,
       sector:
@@ -5151,11 +5394,15 @@ export function GlassBarcodeScannerCart({
     setPayingCollab(null);
 
     if (syncToPdvCash && onSyncFinancialEventToPDV && amount > 0) {
+      const remTag =
+        remaining > 0
+          ? ` (Resta R$ ${remaining.toFixed(2).replace(".", ",")} via ${remainingMethodLbl})`
+          : " (Quitado)";
       onSyncFinancialEventToPDV({
         id: payPdvEventId,
         type: "saida",
         amount,
-        description: `ACERTO CADERNINHO RECICLAGEM: ${payingCollab.name.toUpperCase()}`,
+        description: `ACERTO CADERNINHO: ${payingCollab.name.toUpperCase()}${remTag}`,
         paymentMethod: payMethod === "pix" ? "pix" : "dinheiro",
         category: "despesa",
         clientName: payingCollab.name
@@ -5165,12 +5412,16 @@ export function GlassBarcodeScannerCart({
     playScannerBeep(2200, 0.12);
     if (voiceAnnouncerEnabled) {
       speakYardAnnouncement(
-        `Acerto registrado para ${payingCollab.name}. Valor pago: ${formatCurrencyPtBrForSpeech(amount)}.`
+        remaining > 0
+          ? `Acerto registrado para ${payingCollab.name}. Pago agora ${formatCurrencyPtBrForSpeech(amount)}. Falta pagar ${formatCurrencyPtBrForSpeech(remaining)}.`
+          : `Acerto quitado para ${payingCollab.name}. Valor pago: ${formatCurrencyPtBrForSpeech(amount)}.`
       );
     }
     if (showNotification) {
       showNotification(
-        `Pagamento de R$ ${amount.toFixed(2)} registrado para ${payingCollab.name}! 🧾🤝`,
+        remaining > 0
+          ? `Acerto salvo! Pago R$ ${amount.toFixed(2).replace(".", ",")} (${methodLabels[payMethod]}) • Falta R$ ${remaining.toFixed(2).replace(".", ",")} (${remainingMethodLbl}${cleanDueDate ? ` • Prev: ${cleanDueDate}` : ""})! 🧾✅`
+          : `Acerto quitado! Pago R$ ${amount.toFixed(2).replace(".", ",")} para ${payingCollab.name}! 🧾🤝`,
         "success"
       );
     }
@@ -5403,7 +5654,9 @@ export function GlassBarcodeScannerCart({
     const storeCnpj = cfg.storeCnpjCpf?.trim() || prof.cnpjCpf?.trim() || "";
     const ownerName = prof.ownerName?.trim() || "";
     const matchedCollab = collaborators.find((c) => c.id === receipt.collaboratorId);
-    const agreedPayDate = matchedCollab ? getCollaboratorAgreedPaymentDate(matchedCollab) : "";
+    const agreedPayDate =
+      receipt.expectedRemainingDate ||
+      (matchedCollab ? getCollaboratorAgreedPaymentDate(matchedCollab) : "");
     let msg = `🧾 *${storeTitle}*\n`;
     if (storeCnpj || ownerName) {
       msg += `_${[storeCnpj ? `CNPJ/CPF: ${storeCnpj}` : "", ownerName].filter(Boolean).join(" • ")}_\n`;
@@ -5412,13 +5665,24 @@ export function GlassBarcodeScannerCart({
     msg += `🤝 *RECIBO DE PAGAMENTO / ACERTO*\n`;
     msg += `👤 *Colaborador:* ${receipt.collaboratorName}\n`;
     msg += `📅 *Data/Hora:* ${receipt.timestamp}\n`;
-    msg += `💰 *VALOR PAGO:* R$ ${receipt.amountPaid.toFixed(2)}\n`;
-    msg += `💳 *Forma de Pagamento:* ${maskBuyerPrivacyText(receipt.methodLabel)}\n`;
+    msg += `📊 *Saldo Anterior:* R$ ${receipt.previousBalance.toFixed(2).replace(".", ",")}\n`;
+    msg += `💰 *PAGO AGORA:* R$ ${receipt.amountPaid.toFixed(2).replace(".", ",")}\n`;
+    msg += `💳 *Meio de Pagamento:* ${maskBuyerPrivacyText(receipt.methodLabel)}\n`;
+    if ((receipt.cashAmountPaid || 0) > 0 && (receipt.pixAmountPaid || 0) > 0) {
+      msg += `   • Dinheiro: R$ ${(receipt.cashAmountPaid || 0).toFixed(2).replace(".", ",")} | Pix: R$ ${(receipt.pixAmountPaid || 0).toFixed(2).replace(".", ",")}\n`;
+    }
     if (receipt.notes) msg += `📝 *Obs:* ${maskBuyerPrivacyText(receipt.notes)}\n`;
     msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-    msg += `Saldo Restante no Caderninho: R$ ${receipt.remainingBalance.toFixed(2)}\n`;
-    if (agreedPayDate && receipt.remainingBalance > 0) {
-      msg += `📆 *Data Combinada Próx. Acerto:* ${agreedPayDate}\n`;
+    msg += `📌 *FALTA PAGAR (RESTANTE):* R$ ${receipt.remainingBalance.toFixed(2).replace(".", ",")}\n`;
+    if (receipt.remainingBalance > 0) {
+      if (receipt.remainingMethodLabel) {
+        msg += `🔁 *Restante combinado via:* ${receipt.remainingMethodLabel}\n`;
+      }
+      if (agreedPayDate) {
+        msg += `📆 *Data Prevista:* ${agreedPayDate}\n`;
+      }
+    } else {
+      msg += `✅ *Situação:* Conta quitada!\n`;
     }
     msg += `\n_Obrigado pela parceria na reciclagem! ${storeTitle} 🌱_`;
 
@@ -5518,14 +5782,9 @@ export function GlassBarcodeScannerCart({
     const totalPaid = matched
       ? alreadyInHistory
         ? matched.totalPaid
-        : roundCurrencyBrl(
-            matched.totalPaid +
-              (ticket.paymentStatus === "pago_na_hora" && !ticket.isCancelled ? ticketVal : 0)
-          )
+        : roundCurrencyBrl(matched.totalPaid + getTicketPaidNowAmount(ticket))
       : roundCurrencyBrl(
-          activeCollabTickets
-            .filter((t) => t.paymentStatus === "pago_na_hora")
-            .reduce((sum, t) => sum + getTicketEffectiveMonetaryValue(t), 0)
+          activeCollabTickets.reduce((sum, t) => sum + getTicketPaidNowAmount(t), 0)
         );
 
     const balancePending = Math.max(0, roundCurrencyBrl(totalEarned - totalPaid));
@@ -5549,11 +5808,21 @@ export function GlassBarcodeScannerCart({
     const prof = loadCompanyProfile();
     const resolvedPayDate = resolveTicketAgreedPaymentDate(ticket);
     const compactDateStr = String(ticket.timestamp || "").replace(/:\d{2}$/, "");
+    const paidNowAmt = getTicketPaidNowAmount(ticket);
+    const ticketTotalVal = ticket.isFounder
+      ? getTicketEffectiveMonetaryValue(ticket)
+      : roundCurrencyBrl(ticket.totalPaid || 0);
+    const ticketRemainingAmt = ticket.isFounder
+      ? 0
+      : Math.max(0, roundCurrencyBrl(ticketTotalVal - paidNowAmt));
+    const isPartialTicket = !ticket.isFounder && paidNowAmt > 0 && ticketRemainingAmt > 0;
     const statusLabel =
       String(ticket.paymentStatus || "").startsWith("coleta_propria")
         ? "COLETA PRÓPRIA"
+        : isPartialTicket
+        ? "ENTRADA + RESTANTE"
         : ticket.paymentStatus === "pago_na_hora"
-        ? "PAGO NA HORA"
+        ? `PAGO (${(ticket.paidNowMethodLabel || "NA HORA").toUpperCase()})`
         : "CADERNINHO (A RECEBER)";
 
     const ticketBottlesCount = !ticket.isScrapPurchase
@@ -5627,29 +5896,56 @@ export function GlassBarcodeScannerCart({
     summaryLines.push({
       label: ticket.isFounder
         ? "TOTAL A RECEBER:"
+        : isPartialTicket
+        ? "TOTAL DA COMPRA:"
         : ticket.paymentStatus === "pago_na_hora"
-        ? "TOTAL PAGO:"
+        ? `TOTAL PAGO (${(ticket.paidNowMethodLabel || "NA HORA").toUpperCase()}):`
         : "TOTAL A PAGAR:",
       value: `R$ ${receiptTotalValue.toFixed(2).replace(".", ",")}`,
-      big: true,
+      big: !isPartialTicket,
       bold: true,
       strike: Boolean(ticket.isCancelled)
     });
 
-    const snap = getTicketCollabSnapshot(ticket);
-    if (!ticket.isFounder && ticket.paymentStatus === "pendente_caderninho" && snap && snap.balancePending > 0) {
+    if (isPartialTicket) {
       summaryLines.push({
-        label: "ACUM. A RECEBER:",
-        value: `R$ ${snap.balancePending.toFixed(2).replace(".", ",")}`,
+        label: `PAGO AGORA (${(ticket.paidNowMethodLabel || "DINHEIRO").toUpperCase()}):`,
+        value: `R$ ${paidNowAmt.toFixed(2).replace(".", ",")}`,
+        big: true,
         bold: true
       });
+      summaryLines.push({
+        label: "FALTA PAGAR:",
+        value: `R$ ${ticketRemainingAmt.toFixed(2).replace(".", ",")}`,
+        big: true,
+        bold: true
+      });
+    }
+
+    const snap = getTicketCollabSnapshot(ticket);
+    if (!ticket.isFounder && ticket.paymentStatus === "pendente_caderninho" && snap && snap.balancePending > 0) {
+      if (!isPartialTicket || snap.balancePending > ticketRemainingAmt + 0.01) {
+        summaryLines.push({
+          label: "ACUM. A RECEBER:",
+          value: `R$ ${snap.balancePending.toFixed(2).replace(".", ",")}`,
+          bold: true
+        });
+      }
     }
 
     const extraMeta: string[] = [];
     if (ticket.isFounder) {
       extraMeta.push("MODALIDADE: COLETA PRÓPRIA");
+    } else if (isPartialTicket) {
+      extraMeta.push(`PAGO AGORA: ${(ticket.paidNowMethodLabel || "DINHEIRO").toUpperCase()}`);
+      if (ticket.remainingMethodLabel) {
+        extraMeta.push(`RESTANTE VIA: ${ticket.remainingMethodLabel.toUpperCase()}`);
+      }
+      if (resolvedPayDate) {
+        extraMeta.push(`DATA PREVISTA: ${resolvedPayDate.toUpperCase()}`);
+      }
     } else if (ticket.paymentStatus === "pago_na_hora") {
-      extraMeta.push("PAGTO: PAGO NA HORA");
+      extraMeta.push(`PAGTO: PAGO NA HORA (${(ticket.paidNowMethodLabel || "DINHEIRO").toUpperCase()})`);
     } else {
       extraMeta.push("PAGTO: CADERNINHO (A RECEBER)");
       if (resolvedPayDate) {
@@ -5743,47 +6039,71 @@ export function GlassBarcodeScannerCart({
     const prof = loadCompanyProfile();
     const matched = collaborators.find((c) => c.id === receipt.collaboratorId);
     const cleanMethodLabel = maskBuyerPrivacyText(receipt.methodLabel);
-    const agreedPayDate = matched && !matched.isFounder ? getCollaboratorAgreedPaymentDate(matched) : "";
+    const agreedPayDate =
+      receipt.expectedRemainingDate ||
+      (matched && !matched.isFounder ? getCollaboratorAgreedPaymentDate(matched) : "");
     const compactDateStr = String(receipt.timestamp || "").replace(/:\d{2}$/, "");
-    const extraMeta: string[] = [`FORMA: ${cleanMethodLabel.toUpperCase()}`];
-    if (receipt.notes) extraMeta.push(`OBS: ${maskBuyerPrivacyText(receipt.notes)}`);
-    if (agreedPayDate && receipt.remainingBalance > 0) {
-      extraMeta.push(`PRÓX. PAGTO: ${agreedPayDate.toUpperCase()}`);
+    const extraMeta: string[] = [`MEIO PAGTO: ${cleanMethodLabel.toUpperCase()}`];
+    if (receipt.remainingBalance > 0 && receipt.remainingMethodLabel) {
+      extraMeta.push(`RESTANTE VIA: ${receipt.remainingMethodLabel.toUpperCase()}`);
     }
+    if (agreedPayDate && receipt.remainingBalance > 0) {
+      extraMeta.push(`DATA PREVISTA: ${agreedPayDate.toUpperCase()}`);
+    }
+    if (receipt.notes) extraMeta.push(`OBS: ${maskBuyerPrivacyText(receipt.notes)}`);
+
+    const summaryLines: ThermalCanvasReceiptPayload["summaryLines"] = [
+      {
+        label: "SALDO ANTERIOR:",
+        value: `R$ ${receipt.previousBalance.toFixed(2).replace(".", ",")}`,
+        bold: true
+      },
+      {
+        label: "PAGO AGORA:",
+        value: `R$ ${receipt.amountPaid.toFixed(2).replace(".", ",")}`,
+        big: true,
+        bold: true
+      }
+    ];
+    if ((receipt.cashAmountPaid || 0) > 0 && (receipt.pixAmountPaid || 0) > 0) {
+      summaryLines.push({
+        label: "• EM DINHEIRO:",
+        value: `R$ ${(receipt.cashAmountPaid || 0).toFixed(2).replace(".", ",")}`,
+        bold: true
+      });
+      summaryLines.push({
+        label: "• NO PIX:",
+        value: `R$ ${(receipt.pixAmountPaid || 0).toFixed(2).replace(".", ",")}`,
+        bold: true
+      });
+    }
+    summaryLines.push({
+      label: receipt.remainingBalance > 0 ? "FALTA PAGAR:" : "RESTA PAGAR (QUITADO):",
+      value: `R$ ${receipt.remainingBalance.toFixed(2).replace(".", ",")}`,
+      big: true,
+      bold: true
+    });
+
     return {
-      title: "RECIBO DE PAGAMENTO",
+      title: "RECIBO DE ACERTO",
       storeName: cfg.storeName?.trim() || prof.name?.trim() || "FERRO VELHO DW",
       storeCnpj: "",
       dateStr: compactDateStr,
       ticketId: receipt.id,
       collaboratorName: receipt.collaboratorName,
-      statusLabel: `PAGO (${cleanMethodLabel.toUpperCase()})`,
+      statusLabel:
+        receipt.remainingBalance > 0
+          ? `PAGO R$ ${receipt.amountPaid.toFixed(2).replace(".", ",")} • FALTA R$ ${receipt.remainingBalance.toFixed(2).replace(".", ",")}`
+          : `QUITADO (${cleanMethodLabel.toUpperCase()})`,
       extraMeta,
       lines: [],
-      summaryLines: [
-        {
-          label: "SALDO ANTERIOR:",
-          value: `R$ ${receipt.previousBalance.toFixed(2).replace(".", ",")}`,
-          bold: true
-        },
-        {
-          label: "VALOR PAGO:",
-          value: `R$ ${receipt.amountPaid.toFixed(2).replace(".", ",")}`,
-          big: true,
-          bold: true
-        },
-        {
-          label: "RESTA A RECEBER:",
-          value: `R$ ${receipt.remainingBalance.toFixed(2).replace(".", ",")}`,
-          bold: true
-        }
-      ],
+      summaryLines,
       compactCleanMode: true,
       hideItemHeader: true,
       footerNote:
-        agreedPayDate && receipt.remainingBalance > 0
-          ? `PRÓX. PAGTO: ${agreedPayDate}`
-          : "Pasta do colaborador atualizada com sucesso!",
+        receipt.remainingBalance > 0
+          ? `FALTA R$ ${receipt.remainingBalance.toFixed(2).replace(".", ",")} (${(receipt.remainingMethodLabel || "Pix ou Dinheiro").toUpperCase()})${agreedPayDate ? ` • PREV: ${agreedPayDate}` : ""}`
+          : "Conta quitada! Pasta atualizada.",
       singleViaBanner: "VIA ÚNICA",
       copies
     };
@@ -6320,12 +6640,12 @@ export function GlassBarcodeScannerCart({
           };
         }
 
-        const revertPaidAmt = ticket.paymentStatus === "pago_na_hora" ? ticket.totalPaid : 0;
-        let newPaid = Math.max(0, Number((c.totalPaid - revertPaidAmt).toFixed(2)));
+        const revertPaidAmt = getTicketPaidNowAmount(ticket);
+        let newPaid = Math.max(0, roundCurrencyBrl(c.totalPaid - revertPaidAmt));
         if (!hasOtherActiveTicketsForTicketCollab && !hasOtherActivePaymentsForTicketCollab && newEarned === 0) {
           newPaid = 0;
         }
-        const newPending = Math.max(0, Number((newEarned - newPaid).toFixed(2)));
+        const newPending = Math.max(0, roundCurrencyBrl(newEarned - newPaid));
         return {
           ...c,
           totalDeliveries: newDeliveries,
@@ -6437,8 +6757,8 @@ export function GlassBarcodeScannerCart({
         const addEarnedAmt = c.isFounder ? founderEquiv : ticket.totalPaid;
         const newDeliveries = c.totalDeliveries + 1;
         const newBottles = c.totalBottles + (ticket.totalBottles || 0);
-        const newWeight = Number((c.totalWeightKg + (ticket.totalWeightKg || 0)).toFixed(3));
-        const newEarned = Number((c.totalEarned + addEarnedAmt).toFixed(2));
+        const newWeight = roundWeightKg(c.totalWeightKg + (ticket.totalWeightKg || 0));
+        const newEarned = roundCurrencyBrl(c.totalEarned + addEarnedAmt);
 
         if (c.isFounder) {
           return {
@@ -6452,9 +6772,9 @@ export function GlassBarcodeScannerCart({
           };
         }
 
-        const addPaidAmt = ticket.paymentStatus === "pago_na_hora" ? ticket.totalPaid : 0;
-        const newPaid = Number((c.totalPaid + addPaidAmt).toFixed(2));
-        const newPending = Math.max(0, Number((newEarned - newPaid).toFixed(2)));
+        const addPaidAmt = getTicketPaidNowAmount(ticket);
+        const newPaid = roundCurrencyBrl(c.totalPaid + addPaidAmt);
+        const newPending = Math.max(0, roundCurrencyBrl(newEarned - newPaid));
         return {
           ...c,
           totalDeliveries: newDeliveries,
@@ -6481,7 +6801,8 @@ export function GlassBarcodeScannerCart({
       );
     }
 
-    // 4. Re-sincronizar saída no Caixa / Relatórios do PDV (se paga na hora)
+    // 4. Re-sincronizar saída no Caixa / Relatórios do PDV (valor pago na hora: total ou entrada parcial)
+    const restorePaidNow = getTicketPaidNowAmount(ticket);
     const targetPdvEventId =
       ticket.syncedPdvEventId ||
       (ticket.isScrapPurchase ? `pdv_fv_scrap_${ticket.id}` : `pdv_fv_buy_${ticket.id}`);
@@ -6489,8 +6810,7 @@ export function GlassBarcodeScannerCart({
       syncToPdvCash &&
       onSyncFinancialEventToPDV &&
       !ticket.isFounder &&
-      ticket.paymentStatus === "pago_na_hora" &&
-      ticket.totalPaid > 0
+      restorePaidNow > 0
     ) {
       if (ticket.isScrapPurchase) {
         const itemsSummary = ticket.items
@@ -6499,9 +6819,9 @@ export function GlassBarcodeScannerCart({
         onSyncFinancialEventToPDV({
           id: targetPdvEventId,
           type: "saida",
-          amount: ticket.totalPaid,
+          amount: restorePaidNow,
           description: `COMPRA RECICLAGEM: ${ticket.collectorName.toUpperCase()} — ${itemsSummary}`,
-          paymentMethod: "dinheiro",
+          paymentMethod: ticket.paidNowMethodLabel === "Pix" ? "pix" : "dinheiro",
           category: "despesa",
           clientName: ticket.collectorName
         });
@@ -6509,9 +6829,9 @@ export function GlassBarcodeScannerCart({
         onSyncFinancialEventToPDV({
           id: targetPdvEventId,
           type: "saida",
-          amount: ticket.totalPaid,
+          amount: restorePaidNow,
           description: `COMPRA VIDROS PORTÃO: ${ticket.collectorName.toUpperCase()} (${ticket.totalBottles} un / ${formatWeightKgDetailed(ticket.totalWeightKg)} kg)`,
-          paymentMethod: "dinheiro",
+          paymentMethod: ticket.paidNowMethodLabel === "Pix" ? "pix" : "dinheiro",
           category: "despesa",
           clientName: ticket.collectorName
         });
@@ -6890,7 +7210,17 @@ export function GlassBarcodeScannerCart({
         msg += `🏭 *Valor Bruto Usina (100%):* R$ ${math.plantGrossValue.toFixed(2).replace(".", ",")}\n`;
       }
     }
-    msg += `💰 *${ticket.isFounder ? "VALOR TOTAL DA COLETA" : "TOTAL LÍQUIDO"}:* R$ ${(ticket.isFounder ? getTicketEffectiveMonetaryValue(ticket) : ticket.totalPaid).toFixed(2).replace(".", ",")}\n`;
+    const waPaidNow = getTicketPaidNowAmount(ticket);
+    const waTotalVal = ticket.isFounder ? getTicketEffectiveMonetaryValue(ticket) : roundCurrencyBrl(ticket.totalPaid || 0);
+    const waRemaining = ticket.isFounder ? 0 : Math.max(0, roundCurrencyBrl(waTotalVal - waPaidNow));
+    const waIsPartial = !ticket.isFounder && waPaidNow > 0 && waRemaining > 0;
+    msg += `💰 *${ticket.isFounder ? "VALOR TOTAL DA COLETA" : "TOTAL LÍQUIDO"}:* R$ ${waTotalVal.toFixed(2).replace(".", ",")}\n`;
+    if (waIsPartial) {
+      msg += `💵 *Pago Agora (${ticket.paidNowMethodLabel || "Dinheiro"}):* R$ ${waPaidNow.toFixed(2).replace(".", ",")}\n`;
+      msg += `📌 *FALTA PAGAR:* R$ ${waRemaining.toFixed(2).replace(".", ",")}${ticket.remainingMethodLabel ? ` (${ticket.remainingMethodLabel})` : ""}\n`;
+    } else if (!ticket.isFounder && ticket.paymentStatus === "pago_na_hora" && ticket.paidNowMethodLabel) {
+      msg += `💳 *Meio de Pagamento:* ${ticket.paidNowMethodLabel}\n`;
+    }
     const snap = getTicketCollabSnapshot(ticket);
     if (snap) {
       msg += `━━━━━━━━━━━━━━━━━━━━\n`;
@@ -9035,11 +9365,23 @@ export function GlassBarcodeScannerCart({
                       ✅ Acerto Registrado — Imprima para Grampear ou Entregar!
                     </span>
                     <div className="text-sm font-black text-white mt-0.5">
-                      🤝 {latestSettledReceipt.collaboratorName} — Pago R$ {latestSettledReceipt.amountPaid.toFixed(2)} ({maskBuyerPrivacyText(latestSettledReceipt.methodLabel)})
+                      🤝 {latestSettledReceipt.collaboratorName} — Pago Agora R${" "}
+                      {latestSettledReceipt.amountPaid.toFixed(2).replace(".", ",")} ({maskBuyerPrivacyText(latestSettledReceipt.methodLabel)})
                     </div>
-                    <span className="text-[11px] text-slate-300 block">
-                      Resta no Caderninho: R$ {latestSettledReceipt.remainingBalance.toFixed(2)}
-                    </span>
+                    <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-3 gap-y-0.5 mt-0.5 font-bold">
+                      <span>Saldo Anterior: R$ {latestSettledReceipt.previousBalance.toFixed(2).replace(".", ",")}</span>
+                      <span className={latestSettledReceipt.remainingBalance > 0 ? "text-amber-300" : "text-emerald-300"}>
+                        {latestSettledReceipt.remainingBalance > 0
+                          ? `Falta Pagar: R$ ${latestSettledReceipt.remainingBalance.toFixed(2).replace(".", ",")}`
+                          : "Quitado: R$ 0,00 ✅"}
+                      </span>
+                      {latestSettledReceipt.remainingBalance > 0 && latestSettledReceipt.remainingMethodLabel && (
+                        <span className="text-cyan-300">Restante via: {latestSettledReceipt.remainingMethodLabel}</span>
+                      )}
+                      {latestSettledReceipt.remainingBalance > 0 && latestSettledReceipt.expectedRemainingDate && (
+                        <span className="text-amber-200">Data Prevista: {latestSettledReceipt.expectedRemainingDate}</span>
+                      )}
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -9321,10 +9663,7 @@ export function GlassBarcodeScannerCart({
 
                         <button
                           type="button"
-                          onClick={() => {
-                            setPayingCollab(collab);
-                            setPayAmount(collab.balancePending > 0 ? collab.balancePending : 10);
-                          }}
+                          onClick={() => openSettlementModal(collab)}
                           className="min-h-[44px] px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-black text-xs uppercase rounded-xl transition-all flex items-center gap-1.5 cursor-pointer touch-manipulation"
                         >
                           <Coins className="w-4 h-4" />
@@ -10427,38 +10766,205 @@ export function GlassBarcodeScannerCart({
                   </div>
 
                   {!isScrapFounderActive && (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                      {(
-                        [
-                          { id: "pago_dinheiro", label: "💵 Direto Dinheiro" },
-                          { id: "pago_pix", label: "📱 Direto Pix" },
-                          { id: "caderninho", label: "📓 Caderninho" },
-                          { id: "so_estoque", label: "📦 Só Estoque" }
-                        ] as const
-                      ).map((opt) => {
-                        const disabledCaderninho = opt.id === "caderninho" && scrapCollabMode === "sem_nome";
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            disabled={disabledCaderninho}
-                            onClick={() => setScaleSettlementMode(opt.id)}
-                            className={`min-h-[40px] px-2.5 py-1.5 rounded-xl text-[11px] font-black border transition-all touch-manipulation select-none active:scale-95 ${
-                              disabledCaderninho
-                                ? "bg-slate-950/50 text-slate-600 border-white/5 cursor-not-allowed"
-                                : scaleSettlementMode === opt.id
-                                ? opt.id === "caderninho"
-                                  ? "bg-amber-500 text-slate-950 border-amber-400 cursor-pointer"
-                                  : opt.id === "so_estoque"
-                                  ? "bg-cyan-500 text-slate-950 border-cyan-400 cursor-pointer"
-                                  : "bg-emerald-500 text-slate-950 border-emerald-400 cursor-pointer"
-                                : "bg-slate-950 text-slate-300 border-white/10 hover:text-white cursor-pointer"
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                        {(
+                          [
+                            { id: "pago_dinheiro", label: "💵 Direto Dinheiro" },
+                            { id: "pago_pix", label: "📱 Direto Pix" },
+                            { id: "parcial", label: "💸 Entrada + Restante" },
+                            { id: "caderninho", label: "📓 Caderninho" },
+                            { id: "so_estoque", label: "📦 Só Estoque" }
+                          ] as const
+                        ).map((opt) => {
+                          const disabledCaderninho = opt.id === "caderninho" && scrapCollabMode === "sem_nome";
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              disabled={disabledCaderninho}
+                              onClick={() => setScaleSettlementMode(opt.id)}
+                              className={`min-h-[40px] px-2.5 py-1.5 rounded-xl text-[11px] font-black border transition-all touch-manipulation select-none active:scale-95 ${
+                                disabledCaderninho
+                                  ? "bg-slate-950/50 text-slate-600 border-white/5 cursor-not-allowed"
+                                  : scaleSettlementMode === opt.id
+                                  ? opt.id === "caderninho"
+                                    ? "bg-amber-500 text-slate-950 border-amber-400 cursor-pointer"
+                                    : opt.id === "parcial"
+                                    ? "bg-violet-400 text-slate-950 border-violet-300 cursor-pointer"
+                                    : opt.id === "so_estoque"
+                                    ? "bg-cyan-500 text-slate-950 border-cyan-400 cursor-pointer"
+                                    : "bg-emerald-500 text-slate-950 border-emerald-400 cursor-pointer"
+                                  : "bg-slate-950 text-slate-300 border-white/10 hover:text-white cursor-pointer"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {scaleSettlementMode === "parcial" && (() => {
+                        const refTotal = roundCurrencyBrl(
+                          scrapBasket.length > 0 ? scrapBasketStats.netPayable : scaleTotalPayable
                         );
-                      })}
+                        const paidNowParsed = parseBrlDecimalInput(scrapPartialPaidInput);
+                        const paidClamped = refTotal > 0 ? Math.min(refTotal, paidNowParsed) : paidNowParsed;
+                        const remainingCalc = Math.max(0, roundCurrencyBrl(refTotal - paidClamped));
+                        return (
+                          <div className="p-3 bg-violet-950/35 border border-violet-400/50 rounded-2xl space-y-2.5 text-xs">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="text-[10.5px] font-black uppercase text-violet-200">
+                                🧮 Pagamento Parcial (Entrada Agora + Restante Combinado)
+                              </span>
+                              {scrapCollabMode === "sem_nome" && (
+                                <span className="text-[10px] font-black text-amber-300 bg-amber-950/60 px-2 py-0.5 rounded-lg border border-amber-500/40">
+                                  ⚠️ Escolha um colaborador ou digite o nome para salvar o restante!
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                              <div className="sm:col-span-5 space-y-1">
+                                <label className="text-[10px] font-black uppercase text-emerald-300 block">
+                                  Quanto está pagando agora (R$):
+                                </label>
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={scrapPartialPaidInput}
+                                    onChange={(e) => setScrapPartialPaidInput(e.target.value)}
+                                    placeholder="Ex: 6,00"
+                                    className="flex-1 min-h-[42px] bg-slate-950 border border-emerald-500/50 rounded-xl px-2.5 text-center text-white font-mono font-black text-base outline-none"
+                                  />
+                                  {refTotal > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setScrapPartialPaidInput(roundCurrencyBrl(refTotal / 2).toFixed(2).replace(".", ","))
+                                      }
+                                      className="min-h-[42px] px-2.5 bg-slate-950 hover:bg-violet-400 hover:text-slate-950 text-violet-200 font-black text-[10px] rounded-xl border border-violet-400/40 cursor-pointer shrink-0"
+                                    >
+                                      50% Metade
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="sm:col-span-3 space-y-1">
+                                <span className="text-[10px] font-black uppercase text-slate-300 block">Meio Pago Agora:</span>
+                                <div className="grid grid-cols-2 gap-1">
+                                  {(
+                                    [
+                                      { id: "dinheiro", label: "💵 Dinheiro" },
+                                      { id: "pix", label: "📱 Pix" }
+                                    ] as const
+                                  ).map((pm) => (
+                                    <button
+                                      key={pm.id}
+                                      type="button"
+                                      onClick={() => setScrapPartialNowMethod(pm.id)}
+                                      className={`min-h-[42px] px-1.5 rounded-xl text-[10.5px] font-black border cursor-pointer ${
+                                        scrapPartialNowMethod === pm.id
+                                          ? "bg-emerald-500 text-slate-950 border-emerald-400"
+                                          : "bg-slate-950 text-slate-300 border-white/10"
+                                      }`}
+                                    >
+                                      {pm.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="sm:col-span-4 p-2 bg-slate-950 rounded-xl border border-white/10 space-y-0.5 font-mono">
+                                <div className="flex justify-between text-[10px] text-slate-400">
+                                  <span>Total:</span>
+                                  <span>R$ {refTotal.toFixed(2).replace(".", ",")}</span>
+                                </div>
+                                <div className="flex justify-between text-[10px] text-emerald-300 font-bold">
+                                  <span>Pago Agora:</span>
+                                  <span>R$ {paidClamped.toFixed(2).replace(".", ",")}</span>
+                                </div>
+                                <div className="flex justify-between text-xs text-amber-300 font-black border-t border-white/10 pt-0.5">
+                                  <span>Falta Pagar:</span>
+                                  <span>R$ {remainingCalc.toFixed(2).replace(".", ",")}</span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div className="space-y-1">
+                                <span className="text-[10px] font-black uppercase text-cyan-300 block">
+                                  Como vai pagar o restante (sai na notinha):
+                                </span>
+                                <div className="flex flex-wrap gap-1">
+                                  {(
+                                    [
+                                      { id: "pix_ou_dinheiro", label: "📱/💵 Pix ou Dinheiro" },
+                                      { id: "pix", label: "📱 Só Pix" },
+                                      { id: "dinheiro", label: "💵 Só Dinheiro" },
+                                      { id: "bolsa_familia", label: "📅 Bolsa Família" }
+                                    ] as const
+                                  ).map((rm) => (
+                                    <button
+                                      key={rm.id}
+                                      type="button"
+                                      onClick={() => setScrapPartialRemainingPref(rm.id)}
+                                      className={`px-2 py-1 rounded-lg text-[10px] font-black border cursor-pointer ${
+                                        scrapPartialRemainingPref === rm.id
+                                          ? "bg-cyan-400 text-slate-950 border-cyan-300"
+                                          : "bg-slate-950 text-slate-300 border-white/10"
+                                      }`}
+                                    >
+                                      {rm.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="space-y-1">
+                                <span className="text-[10px] font-black uppercase text-amber-300 block">
+                                  Data Prevista (Opcional — sai na notinha):
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={scrapPartialDueDate}
+                                    onChange={(e) => setScrapPartialDueDate(e.target.value)}
+                                    placeholder="Ex: Amanhã ou 30/11/2026"
+                                    className="flex-1 min-h-[36px] bg-slate-950 border border-amber-500/40 rounded-lg px-2 text-xs text-white font-bold outline-none"
+                                  />
+                                  <input
+                                    type="date"
+                                    onChange={(e) => {
+                                      if (e.target.value) setScrapPartialDueDate(formatDateIsoToBr(e.target.value));
+                                    }}
+                                    className="min-h-[36px] bg-slate-950 border border-white/15 rounded-lg px-1.5 text-[11px] text-amber-200 font-mono outline-none cursor-pointer"
+                                  />
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                  {[
+                                    { label: "Hoje", val: getRelativeBrDateLabel(0) },
+                                    { label: "Amanhã", val: getRelativeBrDateLabel(1) },
+                                    { label: "Próx. Semana", val: getRelativeBrDateLabel(7) },
+                                    { label: "Dia 30 / NIS 9", val: "Dia 30 / NIS 9 (Bolsa Família)" }
+                                  ].map((d) => (
+                                    <button
+                                      key={d.label}
+                                      type="button"
+                                      onClick={() => setScrapPartialDueDate(d.val)}
+                                      className="px-1.5 py-0.5 bg-slate-950 hover:bg-amber-400 hover:text-slate-950 text-slate-300 border border-white/10 rounded text-[9.5px] font-bold cursor-pointer"
+                                    >
+                                      {d.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
                 </div>
@@ -10513,6 +11019,8 @@ export function GlassBarcodeScannerCart({
                         : scaleTotalPayable > 0 && scaleSettlementMode !== "so_estoque"
                         ? scaleSettlementMode === "caderninho"
                           ? `Anotar Só Este (R$ ${scaleTotalPayable.toFixed(2).replace(".", ",")})`
+                          : scaleSettlementMode === "parcial"
+                          ? `Entrada + Restante (R$ ${scaleTotalPayable.toFixed(2).replace(".", ",")})`
                           : `Pagar Só Este (R$ ${scaleTotalPayable.toFixed(2).replace(".", ",")})`
                         : `Lançar Só Este (${formatQuantityDetailed(scaleCombinedWeightKg, selectedScaleUnit)})`}
                     </span>
@@ -10859,6 +11367,26 @@ export function GlassBarcodeScannerCart({
                         </div>
                       )}
 
+                      {!(scrapCollabMode === "cadastrado" && activeCollab?.isFounder) &&
+                        scaleSettlementMode === "parcial" && (() => {
+                          const pPaid = Math.min(
+                            scrapBasketStats.netPayable,
+                            parseBrlDecimalInput(scrapPartialPaidInput)
+                          );
+                          const pRem = Math.max(0, roundCurrencyBrl(scrapBasketStats.netPayable - pPaid));
+                          return (
+                            <div className="p-2.5 bg-violet-950/40 border border-violet-400/40 rounded-xl flex flex-wrap items-center justify-between gap-2 text-[11px] font-black">
+                              <span className="text-emerald-300">
+                                💸 Pago Agora: R$ {pPaid.toFixed(2).replace(".", ",")} ({scrapPartialNowMethod === "pix" ? "Pix" : "Dinheiro"})
+                              </span>
+                              <span className="text-amber-300">
+                                Falta Pagar: R$ {pRem.toFixed(2).replace(".", ",")} ({REMAINING_METHOD_LABELS[scrapPartialRemainingPref]})
+                                {scrapPartialDueDate.trim() ? ` • Prev: ${scrapPartialDueDate.trim()}` : ""}
+                              </span>
+                            </div>
+                          );
+                        })()}
+
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1 border-t border-white/10">
                         <div>
                           <span className="text-[10.5px] font-black uppercase text-amber-300 block">
@@ -10917,7 +11445,11 @@ export function GlassBarcodeScannerCart({
                                 bonusAmount: scrapBasketStats.bonus,
                                 bonusReason: scrapBasketBonusReason,
                                 discountAmount: scrapBasketStats.discount,
-                                discountReason: scrapBasketDiscountReason
+                                discountReason: scrapBasketDiscountReason,
+                                partialPaidNow: parseBrlDecimalInput(scrapPartialPaidInput),
+                                partialNowMethod: scrapPartialNowMethod,
+                                partialRemainingPref: scrapPartialRemainingPref,
+                                partialDueDate: scrapPartialDueDate
                               });
 
                               if (ok) {
@@ -10926,6 +11458,9 @@ export function GlassBarcodeScannerCart({
                                 setScrapBasketBonusReason("");
                                 setScrapBasketDiscountInput("");
                                 setScrapBasketDiscountReason("");
+                                if (scaleSettlementMode === "parcial") {
+                                  setScrapPartialPaidInput("");
+                                }
                               }
                             }}
                             className="min-h-[50px] px-5 py-2.5 bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 text-slate-950 font-black text-xs sm:text-sm uppercase rounded-xl shadow-lg flex items-center justify-center gap-2 cursor-pointer touch-manipulation select-none active:scale-95"
@@ -10934,6 +11469,8 @@ export function GlassBarcodeScannerCart({
                             <span>
                               {!(scrapCollabMode === "cadastrado" && activeCollab?.isFounder) && scaleSettlementMode === "caderninho"
                                 ? `Fechar Recibo + Caderninho (R$ ${scrapBasketStats.netPayable.toFixed(2).replace(".", ",")})`
+                                : !(scrapCollabMode === "cadastrado" && activeCollab?.isFounder) && scaleSettlementMode === "parcial"
+                                ? `Fechar Recibo Parcial (R$ ${scrapBasketStats.netPayable.toFixed(2).replace(".", ",")})`
                                 : `Fechar Recibo Único (R$ ${scrapBasketStats.netPayable.toFixed(2).replace(".", ",")})`}
                             </span>
                           </button>
@@ -12509,10 +13046,7 @@ export function GlassBarcodeScannerCart({
                           {openFolder.collaborator && !openFolder.isFounder && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setPayingCollab(openFolder.collaborator!);
-                                setPayAmount(folderPending > 0 ? folderPending : 10);
-                              }}
+                              onClick={() => openSettlementModal(openFolder.collaborator!, folderPending > 0 ? folderPending : 10)}
                               className="min-h-[44px] px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
                             >
                               <Coins className="w-4 h-4" />
@@ -12676,10 +13210,33 @@ export function GlassBarcodeScannerCart({
                                 )}
                                 <span className="text-[10px] text-slate-400 font-normal">({rec.timestamp})</span>
                               </div>
-                              <div className="text-slate-300 mt-0.5">
-                                {rec.isCancelled
-                                  ? `Estornado em ${rec.cancelledAt || "—"}`
-                                  : `Forma: ${maskBuyerPrivacyText(rec.methodLabel)} • Restou: R$ ${rec.remainingBalance.toFixed(2)}${rec.notes ? ` • Obs: ${rec.notes}` : ""}`}
+                              <div className="text-slate-300 mt-0.5 space-y-0.5">
+                                {rec.isCancelled ? (
+                                  <span>Estornado em {rec.cancelledAt || "—"}</span>
+                                ) : (
+                                  <>
+                                    <div>
+                                      Anterior: R$ {rec.previousBalance.toFixed(2).replace(".", ",")} • Pago Agora: R${" "}
+                                      {rec.amountPaid.toFixed(2).replace(".", ",")} ({maskBuyerPrivacyText(rec.methodLabel)}) •{" "}
+                                      <strong className={rec.remainingBalance > 0 ? "text-amber-300" : "text-emerald-300"}>
+                                        {rec.remainingBalance > 0
+                                          ? `Falta: R$ ${rec.remainingBalance.toFixed(2).replace(".", ",")}`
+                                          : "Quitado"}
+                                      </strong>
+                                    </div>
+                                    {(rec.remainingBalance > 0 || rec.notes) && (
+                                      <div className="text-[10.5px] text-cyan-200 font-bold">
+                                        {rec.remainingBalance > 0 && rec.remainingMethodLabel
+                                          ? `Restante via: ${rec.remainingMethodLabel}`
+                                          : ""}
+                                        {rec.remainingBalance > 0 && rec.expectedRemainingDate
+                                          ? ` • Prev: ${rec.expectedRemainingDate}`
+                                          : ""}
+                                        {rec.notes ? ` • Obs: ${rec.notes}` : ""}
+                                      </div>
+                                    )}
+                                  </>
+                                )}
                               </div>
                             </div>
                             <div className="flex flex-wrap gap-1.5">
@@ -12843,13 +13400,23 @@ export function GlassBarcodeScannerCart({
                                     {ticket.items.map((it) => `${it.quantity}× ${it.name} (${formatQuantityDetailed(it.totalWeightKg, resolveScrapMaterialUnit(it))})`).join(", ")}
                                   </div>
                                   <div className="text-[10.5px] font-bold text-amber-300">
-                                    {ticket.isCancelled
-                                      ? `Estornado em ${ticket.cancelledAt || "—"}${ticket.cancelReason ? ` • ${ticket.cancelReason}` : ""}`
-                                      : String(ticket.paymentStatus || "").startsWith("coleta_propria")
-                                      ? `👑 Coleta Própria (Equivalente R$ ${ticketMonetaryVal.toFixed(2).replace(".", ",")})`
-                                      : ticket.paymentStatus === "pago_na_hora"
-                                      ? "💵 Pago na Hora no Portão"
-                                      : `📓 Lançado no Caderninho • Pagto combinado: ${resolveTicketAgreedPaymentDate(ticket)}`}
+                                    {(() => {
+                                      if (ticket.isCancelled) {
+                                        return `Estornado em ${ticket.cancelledAt || "—"}${ticket.cancelReason ? ` • ${ticket.cancelReason}` : ""}`;
+                                      }
+                                      if (String(ticket.paymentStatus || "").startsWith("coleta_propria")) {
+                                        return `👑 Coleta Própria (Equivalente R$ ${ticketMonetaryVal.toFixed(2).replace(".", ",")})`;
+                                      }
+                                      const tkPaidNow = getTicketPaidNowAmount(ticket);
+                                      const tkRemaining = Math.max(0, roundCurrencyBrl((ticket.totalPaid || 0) - tkPaidNow));
+                                      if (tkPaidNow > 0 && tkRemaining > 0) {
+                                        return `💸 Entrada R$ ${tkPaidNow.toFixed(2).replace(".", ",")} (${ticket.paidNowMethodLabel || "Dinheiro"}) • Falta R$ ${tkRemaining.toFixed(2).replace(".", ",")} (${ticket.remainingMethodLabel || "Pix ou Dinheiro"} • Prev: ${resolveTicketAgreedPaymentDate(ticket)})`;
+                                      }
+                                      if (ticket.paymentStatus === "pago_na_hora") {
+                                        return `💵 Pago na Hora no Portão (${ticket.paidNowMethodLabel || "Dinheiro"})`;
+                                      }
+                                      return `📓 Lançado no Caderninho • Pagto combinado: ${resolveTicketAgreedPaymentDate(ticket)}`;
+                                    })()}
                                   </div>
                                 </div>
 
@@ -13188,18 +13755,28 @@ export function GlassBarcodeScannerCart({
                             {ticket.items.map((it) => `${it.quantity}× ${it.name}`).join(", ")}
                           </div>
                           <div className="text-[10.5px] font-bold text-amber-300">
-                            {ticket.isCancelled ? (
-                              <span className="text-rose-300">
-                                Estornado em {ticket.cancelledAt || "—"}
-                                {ticket.cancelReason ? ` • Motivo: ${ticket.cancelReason}` : ""} (Estoque, Caderninho & PDV revertidos)
-                              </span>
-                            ) : String(ticket.paymentStatus || "").startsWith("coleta_propria") ? (
-                              `👑 Coleta Própria (Equivalente R$ ${ticketVal.toFixed(2).replace(".", ",")})`
-                            ) : ticket.paymentStatus === "pago_na_hora" ? (
-                              `💵 Pago na Hora: R$ ${ticketVal.toFixed(2).replace(".", ",")}`
-                            ) : (
-                              `📓 Lançado no Caderninho: R$ ${ticketVal.toFixed(2).replace(".", ",")}`
-                            )}
+                            {(() => {
+                              if (ticket.isCancelled) {
+                                return (
+                                  <span className="text-rose-300">
+                                    Estornado em {ticket.cancelledAt || "—"}
+                                    {ticket.cancelReason ? ` • Motivo: ${ticket.cancelReason}` : ""} (Estoque, Caderninho & PDV revertidos)
+                                  </span>
+                                );
+                              }
+                              if (String(ticket.paymentStatus || "").startsWith("coleta_propria")) {
+                                return `👑 Coleta Própria (Equivalente R$ ${ticketVal.toFixed(2).replace(".", ",")})`;
+                              }
+                              const tkPaidNow = getTicketPaidNowAmount(ticket);
+                              const tkRemaining = Math.max(0, roundCurrencyBrl((ticket.totalPaid || 0) - tkPaidNow));
+                              if (tkPaidNow > 0 && tkRemaining > 0) {
+                                return `💸 Entrada R$ ${tkPaidNow.toFixed(2).replace(".", ",")} (${ticket.paidNowMethodLabel || "Dinheiro"}) • Falta R$ ${tkRemaining.toFixed(2).replace(".", ",")} (${ticket.remainingMethodLabel || "Pix ou Dinheiro"})`;
+                              }
+                              if (ticket.paymentStatus === "pago_na_hora") {
+                                return `💵 Pago na Hora (${ticket.paidNowMethodLabel || "Dinheiro"}): R$ ${ticketVal.toFixed(2).replace(".", ",")}`;
+                              }
+                              return `📓 Lançado no Caderninho: R$ ${ticketVal.toFixed(2).replace(".", ",")}`;
+                            })()}
                           </div>
                         </div>
 
@@ -13421,8 +13998,15 @@ export function GlassBarcodeScannerCart({
                         <span>🤝 {rec.collaboratorName}</span>
                         <span className="text-[10px] text-slate-400 font-normal">{rec.timestamp}</span>
                       </div>
-                      <div className="text-slate-400 mt-0.5">
-                        Forma: <strong className="text-amber-400">{maskBuyerPrivacyText(rec.methodLabel)}</strong>
+                      <div className="text-slate-300 mt-0.5">
+                        Anterior: R$ {rec.previousBalance.toFixed(2).replace(".", ",")} • Forma:{" "}
+                        <strong className="text-amber-400">{maskBuyerPrivacyText(rec.methodLabel)}</strong>
+                        {rec.remainingBalance > 0 && rec.remainingMethodLabel && (
+                          <span className="text-cyan-300 font-bold"> • Restante via {rec.remainingMethodLabel}</span>
+                        )}
+                        {rec.remainingBalance > 0 && rec.expectedRemainingDate && (
+                          <span className="text-amber-200 font-bold"> • Prev: {rec.expectedRemainingDate}</span>
+                        )}
                         {rec.notes && ` • Obs: ${rec.notes}`}
                       </div>
                     </div>
@@ -13430,10 +14014,12 @@ export function GlassBarcodeScannerCart({
                     <div className="flex items-center gap-2 flex-wrap justify-between sm:justify-end">
                       <div className="text-right mr-1">
                         <div className="text-emerald-400 font-mono font-black text-sm">
-                          Pago: R$ {rec.amountPaid.toFixed(2)}
+                          Pago: R$ {rec.amountPaid.toFixed(2).replace(".", ",")}
                         </div>
-                        <span className="text-[10px] text-slate-500 block">
-                          Resta: R$ {rec.remainingBalance.toFixed(2)}
+                        <span className={`text-[10px] font-bold block ${rec.remainingBalance > 0 ? "text-amber-300" : "text-slate-400"}`}>
+                          {rec.remainingBalance > 0
+                            ? `Falta: R$ ${rec.remainingBalance.toFixed(2).replace(".", ",")}`
+                            : "Quitado (R$ 0,00)"}
                         </span>
                       </div>
 
@@ -14380,117 +14966,302 @@ export function GlassBarcodeScannerCart({
       )}
 
       {/* ========================================================= */}
-      {/* MODAL: FAZER ACERTO / PAGAR COLABORADOR                   */}
+      {/* MODAL: FAZER ACERTO / PAGAR COLABORADOR (CÁLCULO PRECISO) */}
       {/* ========================================================= */}
-      {payingCollab && (
-        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-emerald-500/40 rounded-3xl p-6 max-w-md w-full space-y-4 shadow-2xl text-left">
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
-              <div className="flex items-center gap-2">
-                <Coins className="w-5 h-5 text-amber-400" />
-                <h3 className="text-base font-black text-white">
-                  Acerto de Pagamento: {payingCollab.name}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPayingCollab(null)}
-                className="text-slate-400 hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div className="p-3 bg-slate-950 rounded-2xl border border-white/10 flex justify-between">
-                <div>
-                  <span className="text-[10px] text-slate-400 block uppercase">Saldo Pendente:</span>
-                  <strong className="text-lg font-mono text-rose-300 font-black">
-                    R$ {payingCollab.balancePending.toFixed(2)}
-                  </strong>
+      {payingCollab && (() => {
+        const prevPendingAmt = roundCurrencyBrl(payingCollab.balancePending || 0);
+        const isSplitNow = payMethod === "dinheiro_e_pix";
+        const cashSplitNum = isSplitNow ? parseBrlDecimalInput(payCashSplitInput) : 0;
+        const pixSplitNum = isSplitNow ? parseBrlDecimalInput(payPixSplitInput) : 0;
+        const paidNowAuto = isSplitNow
+          ? roundCurrencyBrl(cashSplitNum + pixSplitNum)
+          : parseBrlDecimalInput(payAmountInput);
+        const remainingAuto = Math.max(0, roundCurrencyBrl(prevPendingAmt - paidNowAuto));
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+            <div className="bg-slate-900 border-2 border-emerald-500/45 rounded-3xl p-5 sm:p-6 max-w-lg w-full max-h-[92vh] overflow-y-auto space-y-4 shadow-2xl text-left my-auto">
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <div className="flex items-center gap-2">
+                  <Coins className="w-5 h-5 text-amber-400 shrink-0" />
+                  <div>
+                    <span className="text-[10px] font-black uppercase text-emerald-400 block">
+                      Acerto com Cálculo Automático (Sai na Notinha)
+                    </span>
+                    <h3 className="text-base font-black text-white">
+                      {payingCollab.name}
+                    </h3>
+                  </div>
                 </div>
-                <div className="text-right">
-                  <span className="text-[10px] text-slate-400 block uppercase">Total Acumulado:</span>
-                  <span className="text-xs font-mono text-slate-300">
-                    R$ {payingCollab.totalEarned.toFixed(2)}
-                  </span>
+                <button
+                  type="button"
+                  onClick={() => setPayingCollab(null)}
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div className="p-3 bg-slate-950 rounded-2xl border border-white/10 flex items-center justify-between">
+                  <div>
+                    <span className="text-[10px] text-slate-400 block uppercase font-bold">Saldo Devedor Atual:</span>
+                    <strong className="text-lg font-mono text-rose-300 font-black">
+                      R$ {prevPendingAmt.toFixed(2).replace(".", ",")}
+                    </strong>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[10px] text-slate-400 block uppercase font-bold">Total Acumulado:</span>
+                    <span className="text-xs font-mono text-slate-300 font-bold">
+                      R$ {payingCollab.totalEarned.toFixed(2).replace(".", ",")}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Meio de Pagamento de Agora */}
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black uppercase text-amber-400 block">
+                    Como está pagando AGORA?
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                    {[
+                      { id: "dinheiro", label: "💵 Dinheiro" },
+                      { id: "pix", label: "📱 Pix" },
+                      { id: "dinheiro_e_pix", label: "💵+📱 Dinheiro + Pix" },
+                      { id: "bolsa_familia", label: "📅 Bolsa Família" },
+                      { id: "caminhao_victor", label: "🚚 Toneladas Usina" }
+                    ].map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setPayMethod(m.id as any)}
+                        className={`min-h-[40px] px-2.5 py-1.5 rounded-xl text-[11px] font-black border transition-all cursor-pointer text-left touch-manipulation ${
+                          payMethod === m.id
+                            ? "bg-amber-400 text-slate-950 border-amber-300"
+                            : "bg-slate-950 text-slate-300 border-white/10 hover:border-white/25"
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Entrada do valor pago agora (único ou dividido Dinheiro + Pix) */}
+                {isSplitNow ? (
+                  <div className="p-3 bg-slate-950 rounded-2xl border border-amber-500/40 space-y-2">
+                    <span className="text-[10px] font-black uppercase text-amber-300 block">
+                      Dividir Pago Agora (Dinheiro + Pix — soma automática):
+                    </span>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-emerald-300 block">💵 Em Dinheiro (R$):</label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={payCashSplitInput}
+                          onChange={(e) => setPayCashSplitInput(e.target.value)}
+                          placeholder="0,00"
+                          className="w-full min-h-[44px] bg-slate-900 border border-emerald-500/40 rounded-xl px-3 text-center text-lg font-mono font-black text-white outline-none"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-cyan-300 block">📱 No Pix (R$):</label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={payPixSplitInput}
+                          onChange={(e) => setPayPixSplitInput(e.target.value)}
+                          placeholder="0,00"
+                          className="w-full min-h-[44px] bg-slate-900 border border-cyan-500/40 rounded-xl px-3 text-center text-lg font-mono font-black text-white outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-black uppercase text-amber-400 block">
+                      Valor Pago Agora (R$) — digite com vírgula ou ponto:
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={payAmountInput}
+                      onChange={(e) => setPayAmountInput(e.target.value)}
+                      placeholder="Ex: 6,00"
+                      className="w-full min-h-[48px] bg-slate-950 border border-emerald-500/50 focus:border-amber-400 rounded-xl px-3 py-2 text-2xl text-center font-mono font-black text-white outline-none"
+                    />
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {prevPendingAmt > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setPayAmountInput(prevPendingAmt.toFixed(2).replace(".", ","))}
+                            className="px-2.5 py-1.5 bg-emerald-500/20 hover:bg-emerald-500 hover:text-slate-950 text-emerald-200 border border-emerald-400/50 rounded-lg text-[10.5px] font-black cursor-pointer"
+                          >
+                            Tudo (R$ {prevPendingAmt.toFixed(2).replace(".", ",")})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPayAmountInput(roundCurrencyBrl(prevPendingAmt / 2).toFixed(2).replace(".", ","))
+                            }
+                            className="px-2.5 py-1.5 bg-violet-500/20 hover:bg-violet-400 hover:text-slate-950 text-violet-200 border border-violet-400/50 rounded-lg text-[10.5px] font-black cursor-pointer"
+                          >
+                            Metade 50% (R$ {roundCurrencyBrl(prevPendingAmt / 2).toFixed(2).replace(".", ",")})
+                          </button>
+                        </>
+                      )}
+                      {[5, 10, 20, 50].map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => setPayAmountInput(v.toFixed(2).replace(".", ","))}
+                          className="px-2.5 py-1.5 bg-slate-950 hover:bg-amber-400 hover:text-slate-950 text-slate-200 border border-white/15 rounded-lg text-[10.5px] font-black cursor-pointer"
+                        >
+                          R$ {v}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setPayAmountInput("")}
+                        className="px-2.5 py-1.5 bg-slate-950 hover:bg-rose-500 hover:text-white text-slate-400 border border-white/10 rounded-lg text-[10.5px] font-bold cursor-pointer"
+                      >
+                        Limpar
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Painel Cálculo Automático em Tempo Real */}
+                <div className="p-3.5 bg-slate-950 rounded-2xl border-2 border-cyan-500/40 space-y-1.5 font-mono">
+                  <div className="text-[10px] font-sans font-black uppercase text-cyan-300 tracking-wider">
+                    🧮 Cálculo Automático do Acerto
+                  </div>
+                  <div className="flex justify-between text-xs text-slate-300">
+                    <span>Saldo Anterior:</span>
+                    <strong>R$ {prevPendingAmt.toFixed(2).replace(".", ",")}</strong>
+                  </div>
+                  <div className="flex justify-between text-xs text-emerald-300">
+                    <span>(−) Pago Agora:</span>
+                    <strong>R$ {paidNowAuto.toFixed(2).replace(".", ",")}</strong>
+                  </div>
+                  <div className="flex justify-between text-base font-black border-t border-white/15 pt-1.5">
+                    <span className={remainingAuto > 0 ? "text-amber-300" : "text-emerald-400"}>
+                      {remainingAuto > 0 ? "(=) Falta Pagar:" : "(=) Quitado:"}
+                    </span>
+                    <span className={remainingAuto > 0 ? "text-amber-300" : "text-emerald-400"}>
+                      R$ {remainingAuto.toFixed(2).replace(".", ",")} {remainingAuto === 0 ? "✅" : ""}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Se houver saldo restante, escolher como e quando vai pagar o resto */}
+                {remainingAuto > 0 && (
+                  <div className="p-3 bg-amber-950/30 border border-amber-400/50 rounded-2xl space-y-2.5">
+                    <div className="text-[10.5px] font-black uppercase text-amber-300">
+                      Como e quando vai pagar os R$ {remainingAuto.toFixed(2).replace(".", ",")} restantes? (Sai na Notinha)
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: "pix_ou_dinheiro", label: "📱/💵 Pix ou Dinheiro" },
+                          { id: "pix", label: "📱 Só Pix" },
+                          { id: "dinheiro", label: "💵 Só Dinheiro" },
+                          { id: "bolsa_familia", label: "📅 Bolsa Família" },
+                          { id: "caminhao_victor", label: "🚚 Carga Usina" }
+                        ] as const
+                      ).map((rm) => (
+                        <button
+                          key={rm.id}
+                          type="button"
+                          onClick={() => setPayRemainingMethod(rm.id)}
+                          className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-black border cursor-pointer ${
+                            payRemainingMethod === rm.id
+                              ? "bg-cyan-400 text-slate-950 border-cyan-300"
+                              : "bg-slate-950 text-slate-300 border-white/10"
+                          }`}
+                        >
+                          {rm.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-black uppercase text-amber-200 block">
+                        Data Prevista do Restante (Opcional):
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-1.5">
+                        <input
+                          type="text"
+                          value={payRemainingDueDate}
+                          onChange={(e) => setPayRemainingDueDate(e.target.value)}
+                          placeholder="Ex: Amanhã, Dia 30/11 ou Sem data fixa"
+                          className="flex-1 min-h-[40px] bg-slate-950 border border-amber-500/40 rounded-xl px-2.5 text-xs text-white font-bold outline-none"
+                        />
+                        <input
+                          type="date"
+                          onChange={(e) => {
+                            if (e.target.value) setPayRemainingDueDate(formatDateIsoToBr(e.target.value));
+                          }}
+                          className="min-h-[40px] bg-slate-950 border border-white/15 rounded-xl px-2 text-xs text-amber-200 font-mono outline-none cursor-pointer"
+                          title="Escolher data no calendário"
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {[
+                          { label: "Hoje", val: getRelativeBrDateLabel(0) },
+                          { label: "Amanhã", val: getRelativeBrDateLabel(1) },
+                          { label: "Próx. Semana", val: getRelativeBrDateLabel(7) },
+                          { label: "Dia 30 / NIS 9", val: "Dia 30 / NIS 9 (Bolsa Família)" }
+                        ].map((d) => (
+                          <button
+                            key={d.label}
+                            type="button"
+                            onClick={() => setPayRemainingDueDate(d.val)}
+                            className="px-2 py-1 bg-slate-950 hover:bg-amber-400 hover:text-slate-950 text-slate-300 border border-white/10 rounded-lg text-[10px] font-bold cursor-pointer"
+                          >
+                            {d.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <label className="text-[10px] font-black uppercase text-slate-400 block">
+                    Observações do Recibo (Opcional):
+                  </label>
+                  <input
+                    type="text"
+                    value={payNotes}
+                    onChange={(e) => setPayNotes(e.target.value)}
+                    placeholder="Ex: Entrada em dinheiro, resto no Pix amanhã"
+                    className="w-full min-h-[40px] bg-slate-950 border border-white/10 focus:border-emerald-400 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                  />
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="text-[10px] font-black uppercase text-amber-400 block">
-                  Valor a Pagar Agora (R$):
-                </label>
-                <input
-                  type="number"
-                  min="0.5"
-                  step="0.5"
-                  value={payAmount}
-                  onChange={(e) => setPayAmount(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full bg-slate-950 border border-white/10 focus:border-amber-400 rounded-xl px-3 py-2 text-xl font-mono font-black text-white outline-none"
-                />
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setPayingCollab(null)}
+                  className="min-h-[44px] px-4 py-2 bg-slate-950 hover:bg-slate-800 active:scale-95 text-slate-300 text-xs font-bold rounded-xl border border-white/10 cursor-pointer touch-manipulation select-none"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExecuteCollaboratorPayment}
+                  className="min-h-[48px] px-5 py-2 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-black text-xs uppercase rounded-xl transition-all cursor-pointer touch-manipulation select-none"
+                >
+                  Confirmar Pagamento (R$ {paidNowAuto.toFixed(2).replace(".", ",")}) 🤝💸
+                </button>
               </div>
-
-              <div className="space-y-1">
-                <label className="text-[10px] font-black uppercase text-slate-400 block">
-                  Forma do Pagamento:
-                </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {[
-                    { id: "bolsa_familia", label: "📅 Bolsa Família (Dia 30 / NIS 9)" },
-                    { id: "caminhao_victor", label: "🚚 Fechar Toneladas da Usina" },
-                    { id: "dinheiro", label: "💵 Dinheiro em Mãos" },
-                    { id: "pix", label: "💳 Pix" }
-                  ].map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setPayMethod(m.id as any)}
-                      className={`p-2 rounded-xl text-[11px] font-bold border transition-all cursor-pointer text-left ${
-                        payMethod === m.id
-                          ? "bg-amber-400 text-slate-950 border-amber-300 font-black"
-                          : "bg-slate-950 text-slate-300 border-white/5 hover:border-white/20"
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-[10px] font-black uppercase text-slate-400 block">
-                  Observações do Recibo:
-                </label>
-                <input
-                  type="text"
-                  value={payNotes}
-                  onChange={(e) => setPayNotes(e.target.value)}
-                  placeholder="Ex: Dia 30 / NIS 9 (Bolsa Família) ou Fechamento Toneladas Usina"
-                  className="w-full bg-slate-950 border border-white/10 focus:border-emerald-400 rounded-xl px-3 py-2 text-xs text-white outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/10">
-              <button
-                type="button"
-                onClick={() => setPayingCollab(null)}
-                className="min-h-[44px] px-4 py-2 bg-slate-950 hover:bg-slate-800 active:scale-95 text-slate-300 text-xs font-bold rounded-xl border border-white/10 cursor-pointer touch-manipulation select-none"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleExecuteCollaboratorPayment}
-                className="min-h-[48px] px-5 py-2 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-black text-xs uppercase rounded-xl transition-all cursor-pointer touch-manipulation select-none"
-              >
-                Confirmar Pagamento 🤝💸
-              </button>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ========================================================= */}
       {/* MODAL: CADASTRAR NOVO COLABORADOR                         */}
@@ -15423,19 +16194,38 @@ export function GlassBarcodeScannerCart({
               <div className="text-xs space-y-0.5 border-b border-dashed border-slate-400 pb-2 font-bold">
                 <div>DATA: {String(lastPurchaseReceipt.timestamp || "").replace(/:\d{2}$/, "")}</div>
                 <div>NOME: {lastPurchaseReceipt.collectorName}</div>
-                <div>
-                  PAGTO:{" "}
-                  {String(lastPurchaseReceipt.paymentStatus || "").startsWith("coleta_propria")
-                    ? "COLETA PRÓPRIA"
-                    : lastPurchaseReceipt.paymentStatus === "pago_na_hora"
-                    ? "PAGO NA HORA"
-                    : "CADERNINHO (A RECEBER)"}
-                </div>
-                {!lastPurchaseReceipt.isFounder && lastPurchaseReceipt.paymentStatus === "pendente_caderninho" && (
-                  <div className="mt-1 px-2 py-1 border border-slate-950 bg-amber-100 text-slate-950 font-black text-[11px] rounded">
-                    PREVISÃO PAGTO: {resolveTicketAgreedPaymentDate(lastPurchaseReceipt)}
-                  </div>
-                )}
+                {(() => {
+                  const pPaid = getTicketPaidNowAmount(lastPurchaseReceipt);
+                  const pRem = Math.max(0, roundCurrencyBrl((lastPurchaseReceipt.totalPaid || 0) - pPaid));
+                  const isPartial = !lastPurchaseReceipt.isFounder && pPaid > 0 && pRem > 0;
+                  return (
+                    <>
+                      <div>
+                        PAGTO:{" "}
+                        {String(lastPurchaseReceipt.paymentStatus || "").startsWith("coleta_propria")
+                          ? "COLETA PRÓPRIA"
+                          : isPartial
+                          ? `ENTRADA + RESTANTE`
+                          : lastPurchaseReceipt.paymentStatus === "pago_na_hora"
+                          ? `PAGO NA HORA (${(lastPurchaseReceipt.paidNowMethodLabel || "DINHEIRO").toUpperCase()})`
+                          : "CADERNINHO (A RECEBER)"}
+                      </div>
+                      {isPartial && (
+                        <>
+                          <div>PAGO AGORA: {(lastPurchaseReceipt.paidNowMethodLabel || "DINHEIRO").toUpperCase()}</div>
+                          {lastPurchaseReceipt.remainingMethodLabel && (
+                            <div>RESTANTE VIA: {lastPurchaseReceipt.remainingMethodLabel.toUpperCase()}</div>
+                          )}
+                        </>
+                      )}
+                      {!lastPurchaseReceipt.isFounder && lastPurchaseReceipt.paymentStatus === "pendente_caderninho" && (
+                        <div className="mt-1 px-2 py-1 border border-slate-950 bg-amber-100 text-slate-950 font-black text-[11px] rounded">
+                          DATA PREVISTA: {resolveTicketAgreedPaymentDate(lastPurchaseReceipt)}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
               <div className="text-center text-[11px] font-black border-b border-dashed border-slate-400 pb-1">
                 MATERIAL | PESO | VALOR
@@ -15517,33 +16307,56 @@ export function GlassBarcodeScannerCart({
                     <span>-R$ {(lastPurchaseReceipt.discountAmount || 0).toFixed(2).replace(".", ",")}</span>
                   </div>
                 )}
-                <div className="flex justify-between font-black text-base border-y-2 border-slate-950 py-1 my-1">
-                  <span>
-                    {lastPurchaseReceipt.isFounder
-                      ? "TOTAL A RECEBER:"
-                      : lastPurchaseReceipt.paymentStatus === "pago_na_hora"
-                      ? "TOTAL PAGO:"
-                      : "TOTAL A PAGAR:"}
-                  </span>
-                  <span>
-                    R${" "}
-                    {(lastPurchaseReceipt.isFounder
-                      ? getTicketEffectiveMonetaryValue(lastPurchaseReceipt)
-                      : lastPurchaseReceipt.totalPaid
-                    )
-                      .toFixed(2)
-                      .replace(".", ",")}
-                  </span>
-                </div>
                 {(() => {
+                  const pPaid = getTicketPaidNowAmount(lastPurchaseReceipt);
+                  const pRem = Math.max(0, roundCurrencyBrl((lastPurchaseReceipt.totalPaid || 0) - pPaid));
+                  const isPartial = !lastPurchaseReceipt.isFounder && pPaid > 0 && pRem > 0;
                   const snap = getTicketCollabSnapshot(lastPurchaseReceipt);
-                  if (!snap || snap.isFounder) return null;
-                  if (lastPurchaseReceipt.paymentStatus !== "pendente_caderninho" || snap.balancePending <= 0) return null;
                   return (
-                    <div className="flex justify-between font-black text-xs pt-0.5">
-                      <span>ACUM. A RECEBER:</span>
-                      <span>R$ {snap.balancePending.toFixed(2).replace(".", ",")}</span>
-                    </div>
+                    <>
+                      <div className="flex justify-between font-black text-base border-y-2 border-slate-950 py-1 my-1">
+                        <span>
+                          {lastPurchaseReceipt.isFounder
+                            ? "TOTAL A RECEBER:"
+                            : isPartial
+                            ? "TOTAL DA COMPRA:"
+                            : lastPurchaseReceipt.paymentStatus === "pago_na_hora"
+                            ? `TOTAL PAGO (${(lastPurchaseReceipt.paidNowMethodLabel || "NA HORA").toUpperCase()}):`
+                            : "TOTAL A PAGAR:"}
+                        </span>
+                        <span>
+                          R${" "}
+                          {(lastPurchaseReceipt.isFounder
+                            ? getTicketEffectiveMonetaryValue(lastPurchaseReceipt)
+                            : lastPurchaseReceipt.totalPaid
+                          )
+                            .toFixed(2)
+                            .replace(".", ",")}
+                        </span>
+                      </div>
+                      {isPartial && (
+                        <div className="space-y-0.5 border-b border-slate-950 pb-1">
+                          <div className="flex justify-between font-black text-sm text-emerald-800">
+                            <span>PAGO AGORA ({(lastPurchaseReceipt.paidNowMethodLabel || "DINHEIRO").toUpperCase()}):</span>
+                            <span>R$ {pPaid.toFixed(2).replace(".", ",")}</span>
+                          </div>
+                          <div className="flex justify-between font-black text-sm text-rose-800">
+                            <span>FALTA PAGAR:</span>
+                            <span>R$ {pRem.toFixed(2).replace(".", ",")}</span>
+                          </div>
+                        </div>
+                      )}
+                      {snap &&
+                        !snap.isFounder &&
+                        lastPurchaseReceipt.paymentStatus === "pendente_caderninho" &&
+                        snap.balancePending > 0 &&
+                        (!isPartial || snap.balancePending > pRem + 0.01) && (
+                          <div className="flex justify-between font-black text-xs pt-0.5">
+                            <span>ACUM. A RECEBER:</span>
+                            <span>R$ {snap.balancePending.toFixed(2).replace(".", ",")}</span>
+                          </div>
+                        )}
+                    </>
                   );
                 })()}
                 <div className="text-center text-[11px] font-bold pt-1 border-t border-dashed border-slate-400">
@@ -16412,32 +17225,212 @@ export function GlassBarcodeScannerCart({
                     </span>
                   </button>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => handleFinalizeTicket("pago_na_hora")}
-                      className="min-h-[54px] px-4 py-3 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 active:scale-95 text-slate-950 font-black text-xs uppercase rounded-2xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-500/30 touch-manipulation select-none"
-                    >
-                      <Check className="w-5 h-5 shrink-0" />
-                      <div className="text-left leading-tight">
-                        <span className="block font-black">💵 Pagar Agora (R$ {cartTotals.totalBuyCost.toFixed(2)})</span>
-                        <span className="block text-[10px] font-bold text-slate-900">Pago no portão + Soma no Pátio</span>
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap p-2 bg-slate-950 rounded-xl border border-white/10">
+                      <span className="text-[10.5px] font-black uppercase text-slate-300">
+                        Meio se Pagar Agora:
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {(
+                          [
+                            { id: "dinheiro", label: "💵 Dinheiro" },
+                            { id: "pix", label: "📱 Pix" }
+                          ] as const
+                        ).map((pm) => (
+                          <button
+                            key={pm.id}
+                            type="button"
+                            onClick={() => {
+                              setGlassCheckoutPayMethod(pm.id);
+                              setGlassPartialNowMethod(pm.id);
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer ${
+                              glassCheckoutPayMethod === pm.id
+                                ? "bg-emerald-500 text-slate-950 border-emerald-400"
+                                : "bg-slate-900 text-slate-300 border-white/10"
+                            }`}
+                          >
+                            {pm.label}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setGlassPartialMode((v) => !v)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer ${
+                            glassPartialMode
+                              ? "bg-violet-400 text-slate-950 border-violet-300"
+                              : "bg-slate-900 text-violet-200 border-violet-500/40"
+                          }`}
+                        >
+                          💸 Parcial (Entrada + Restante)
+                        </button>
                       </div>
-                    </button>
+                    </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleFinalizeTicket("pendente_caderninho")}
-                      className="min-h-[54px] px-4 py-3 bg-slate-950 hover:bg-slate-800 active:scale-95 text-amber-300 font-black text-xs uppercase rounded-2xl border-2 border-amber-500/50 transition-all flex items-center justify-center gap-2 cursor-pointer touch-manipulation select-none"
-                    >
-                      <Calendar className="w-5 h-5 text-amber-400 shrink-0" />
-                      <div className="text-left leading-tight">
-                        <span className="block font-black">📓 Lançar no Caderninho</span>
-                        <span className="block text-[10px] font-normal text-amber-200/85">
-                          Pagto: {getCollaboratorAgreedPaymentDate(activeCollab)}
-                        </span>
-                      </div>
-                    </button>
+                    {glassPartialMode && (() => {
+                      const glassTotal = roundCurrencyBrl(cartTotals.totalBuyCost || 0);
+                      const gPaidNow = Math.min(glassTotal, parseBrlDecimalInput(glassPartialPaidInput));
+                      const gRemaining = Math.max(0, roundCurrencyBrl(glassTotal - gPaidNow));
+                      return (
+                        <div className="p-3 bg-violet-950/35 border border-violet-400/50 rounded-2xl space-y-2.5 text-xs">
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                            <div className="sm:col-span-6 space-y-1">
+                              <label className="text-[10px] font-black uppercase text-emerald-300 block">
+                                Pago Agora (R$):
+                              </label>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={glassPartialPaidInput}
+                                  onChange={(e) => setGlassPartialPaidInput(e.target.value)}
+                                  placeholder="Ex: 6,00"
+                                  className="flex-1 min-h-[42px] bg-slate-950 border border-emerald-500/50 rounded-xl px-2.5 text-center text-white font-mono font-black text-base outline-none"
+                                />
+                                {glassTotal > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setGlassPartialPaidInput(roundCurrencyBrl(glassTotal / 2).toFixed(2).replace(".", ","))
+                                    }
+                                    className="min-h-[42px] px-2.5 bg-slate-950 hover:bg-violet-400 hover:text-slate-950 text-violet-200 font-black text-[10px] rounded-xl border border-violet-400/40 cursor-pointer shrink-0"
+                                  >
+                                    50%
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="sm:col-span-6 p-2 bg-slate-950 rounded-xl border border-white/10 font-mono space-y-0.5">
+                              <div className="flex justify-between text-[10px] text-slate-400">
+                                <span>Total Compra:</span>
+                                <span>R$ {glassTotal.toFixed(2).replace(".", ",")}</span>
+                              </div>
+                              <div className="flex justify-between text-[10px] text-emerald-300 font-bold">
+                                <span>Pago Agora ({glassPartialNowMethod === "pix" ? "Pix" : "Dinheiro"}):</span>
+                                <span>R$ {gPaidNow.toFixed(2).replace(".", ",")}</span>
+                              </div>
+                              <div className="flex justify-between text-xs text-amber-300 font-black border-t border-white/10 pt-0.5">
+                                <span>Falta Pagar:</span>
+                                <span>R$ {gRemaining.toFixed(2).replace(".", ",")}</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <span className="text-[10px] font-black uppercase text-cyan-300 block">
+                              Restante será pago via:
+                            </span>
+                            <div className="flex flex-wrap gap-1">
+                              {(
+                                [
+                                  { id: "pix_ou_dinheiro", label: "📱/💵 Pix ou Dinheiro" },
+                                  { id: "pix", label: "📱 Só Pix" },
+                                  { id: "dinheiro", label: "💵 Só Dinheiro" },
+                                  { id: "bolsa_familia", label: "📅 Bolsa Família" },
+                                  { id: "caminhao_victor", label: "🚚 Usina" }
+                                ] as const
+                              ).map((rm) => (
+                                <button
+                                  key={rm.id}
+                                  type="button"
+                                  onClick={() => setGlassPartialRemainingPref(rm.id)}
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-black border cursor-pointer ${
+                                    glassPartialRemainingPref === rm.id
+                                      ? "bg-cyan-400 text-slate-950 border-cyan-300"
+                                      : "bg-slate-950 text-slate-300 border-white/10"
+                                  }`}
+                                >
+                                  {rm.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <span className="text-[10px] font-black uppercase text-amber-300 block">
+                              Data Prevista do Restante (Opcional):
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={glassPartialDueDate}
+                                onChange={(e) => setGlassPartialDueDate(e.target.value)}
+                                placeholder="Ex: Amanhã ou 30/11/2026"
+                                className="flex-1 min-h-[38px] bg-slate-950 border border-amber-500/40 rounded-lg px-2 text-xs text-white font-bold outline-none"
+                              />
+                              <input
+                                type="date"
+                                onChange={(e) => {
+                                  if (e.target.value) setGlassPartialDueDate(formatDateIsoToBr(e.target.value));
+                                }}
+                                className="min-h-[38px] bg-slate-950 border border-white/15 rounded-lg px-1.5 text-[11px] text-amber-200 font-mono outline-none cursor-pointer"
+                              />
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {[
+                                { label: "Hoje", val: getRelativeBrDateLabel(0) },
+                                { label: "Amanhã", val: getRelativeBrDateLabel(1) },
+                                { label: "Próx. Semana", val: getRelativeBrDateLabel(7) },
+                                { label: "Dia 30 / NIS 9", val: "Dia 30 / NIS 9 (Bolsa Família)" }
+                              ].map((d) => (
+                                <button
+                                  key={d.label}
+                                  type="button"
+                                  onClick={() => setGlassPartialDueDate(d.val)}
+                                  className="px-1.5 py-0.5 bg-slate-950 hover:bg-amber-400 hover:text-slate-950 text-slate-300 border border-white/10 rounded text-[9.5px] font-bold cursor-pointer"
+                                >
+                                  {d.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleFinalizeTicket("parcial")}
+                            className="w-full min-h-[50px] px-4 py-2.5 bg-gradient-to-r from-violet-400 to-emerald-400 hover:from-violet-300 hover:to-emerald-300 active:scale-95 text-slate-950 font-black text-xs uppercase rounded-xl flex items-center justify-center gap-2 cursor-pointer shadow-lg touch-manipulation"
+                          >
+                            <Check className="w-5 h-5 shrink-0" />
+                            <span>
+                              ✓ Confirmar Entrada (R$ {gPaidNow.toFixed(2).replace(".", ",")}) + Restante (R$ {gRemaining.toFixed(2).replace(".", ",")})
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })()}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => handleFinalizeTicket("pago_na_hora")}
+                        className="min-h-[54px] px-4 py-3 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 active:scale-95 text-slate-950 font-black text-xs uppercase rounded-2xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-500/30 touch-manipulation select-none"
+                      >
+                        <Check className="w-5 h-5 shrink-0" />
+                        <div className="text-left leading-tight">
+                          <span className="block font-black">
+                            {glassCheckoutPayMethod === "pix" ? "📱" : "💵"} Pagar Tudo Agora (R$ {cartTotals.totalBuyCost.toFixed(2).replace(".", ",")})
+                          </span>
+                          <span className="block text-[10px] font-bold text-slate-900">
+                            {glassCheckoutPayMethod === "pix" ? "Pix no portão" : "Dinheiro no portão"} + Soma no Pátio
+                          </span>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleFinalizeTicket("pendente_caderninho")}
+                        className="min-h-[54px] px-4 py-3 bg-slate-950 hover:bg-slate-800 active:scale-95 text-amber-300 font-black text-xs uppercase rounded-2xl border-2 border-amber-500/50 transition-all flex items-center justify-center gap-2 cursor-pointer touch-manipulation select-none"
+                      >
+                        <Calendar className="w-5 h-5 text-amber-400 shrink-0" />
+                        <div className="text-left leading-tight">
+                          <span className="block font-black">📓 Lançar Tudo no Caderninho</span>
+                          <span className="block text-[10px] font-normal text-amber-200/85">
+                            Pagto: {getCollaboratorAgreedPaymentDate(activeCollab)}
+                          </span>
+                        </div>
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>

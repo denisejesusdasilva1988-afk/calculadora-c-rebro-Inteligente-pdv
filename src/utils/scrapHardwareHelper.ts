@@ -85,10 +85,20 @@ export interface TicketLikeForCalc {
   isCancelled?: boolean;
   totalWeightKg?: number;
   totalPaid?: number;
+  paidNowAmount?: number;
   bonusAmount?: number;
   discountAmount?: number;
   paymentStatus?: string;
   items?: { costPaid?: number }[];
+}
+
+export function getTicketPaidNowAmount(ticket: TicketLikeForCalc): number {
+  if (!ticket || ticket.isFounder) return 0;
+  const total = roundCurrencyBrl(ticket.totalPaid || 0);
+  if (typeof ticket.paidNowAmount === "number" && Number.isFinite(ticket.paidNowAmount)) {
+    return Math.min(total, Math.max(0, roundCurrencyBrl(ticket.paidNowAmount)));
+  }
+  return ticket.paymentStatus === "pago_na_hora" ? total : 0;
 }
 
 export interface PaymentLikeForCalc {
@@ -152,8 +162,9 @@ export function computeFolderSectorBreakdown(tickets: TicketLikeForCalc[]): Fold
         founderSavedAmount = roundCurrencyBrl(founderSavedAmount + val);
       } else {
         boughtAmount = roundCurrencyBrl(boughtAmount + val);
-        if (tk.paymentStatus === "pago_na_hora") {
-          paidDirectAmount = roundCurrencyBrl(paidDirectAmount + val);
+        const paidNow = getTicketPaidNowAmount(tk);
+        if (paidNow > 0) {
+          paidDirectAmount = roundCurrencyBrl(paidDirectAmount + paidNow);
         }
       }
     }

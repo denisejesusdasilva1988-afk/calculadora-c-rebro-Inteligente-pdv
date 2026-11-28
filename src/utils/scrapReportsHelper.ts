@@ -55,6 +55,7 @@ export interface ReportPurchaseTicket {
   bonusAmount?: number;
   discountAmount?: number;
   totalPaid: number;
+  paidNowAmount?: number;
   expectedPlantRevenue: number;
   netProfit: number;
   paymentStatus: string;
@@ -489,12 +490,16 @@ export function computeRecyclingPeriodReport({
       if (isScrap) collabScrapUnits += tkUnits;
       else collabGlassUnits += tkUnits;
       const paidVal = roundCurrencyBrl(Number(tk.totalPaid) || 0);
+      const paidNowVal =
+        typeof tk.paidNowAmount === "number" && Number.isFinite(tk.paidNowAmount)
+          ? Math.min(paidVal, Math.max(0, roundCurrencyBrl(tk.paidNowAmount)))
+          : tk.paymentStatus === "pago_na_hora"
+          ? paidVal
+          : 0;
+      const caderninhoVal = Math.max(0, roundCurrencyBrl(paidVal - paidNowVal));
       collabSpentTotal = roundCurrencyBrl(collabSpentTotal + paidVal);
-      if (tk.paymentStatus === "pago_na_hora") {
-        collabPaidImmediate = roundCurrencyBrl(collabPaidImmediate + paidVal);
-      } else {
-        collabAddedCaderninho = roundCurrencyBrl(collabAddedCaderninho + paidVal);
-      }
+      collabPaidImmediate = roundCurrencyBrl(collabPaidImmediate + paidNowVal);
+      collabAddedCaderninho = roundCurrencyBrl(collabAddedCaderninho + caderninhoVal);
 
       timeline.push({
         id: tk.id,
@@ -504,7 +509,11 @@ export function computeRecyclingPeriodReport({
         sector: isScrap ? "ferro_velho" : "vidros",
         title: `👤 Compra: ${tk.collectorName}`,
         subtitle: `${
-          tk.paymentStatus === "pago_na_hora" ? "Pago na hora" : "Caderninho"
+          paidNowVal > 0 && caderninhoVal > 0
+            ? `Entrada R$ ${paidNowVal.toFixed(2).replace(".", ",")} + Resta R$ ${caderninhoVal.toFixed(2).replace(".", ",")}`
+            : tk.paymentStatus === "pago_na_hora"
+            ? "Pago na hora"
+            : "Caderninho"
         } · ${tk.items.map((i) => i.name.replace(/\s*\(R\$\s*[\d.,]+\/(?:kg|L)\)/gi, "").trim()).join(" + ")}`,
         weightKg: tkKg,
         liters: tkLiters,

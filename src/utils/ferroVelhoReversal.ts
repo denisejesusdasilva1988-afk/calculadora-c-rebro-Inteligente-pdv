@@ -131,7 +131,12 @@ export function reverseFerroVelhoEventInStorage(
               };
             }
 
-            const revertPaidAmt = ticket.paymentStatus === "pago_na_hora" ? Number(ticket.totalPaid) || 0 : 0;
+            const revertPaidAmt =
+              typeof ticket.paidNowAmount === "number" && Number.isFinite(ticket.paidNowAmount)
+                ? Math.min(Number(ticket.totalPaid) || 0, Math.max(0, Number(ticket.paidNowAmount) || 0))
+                : ticket.paymentStatus === "pago_na_hora"
+                ? Number(ticket.totalPaid) || 0
+                : 0;
             const newPaid = Math.max(0, Number(((Number(c.totalPaid) || 0) - revertPaidAmt).toFixed(2)));
             const newPending = Math.max(0, Number((newEarned - newPaid).toFixed(2)));
             return {
