@@ -175,6 +175,94 @@ export function matchesReportPeriod(
   return true;
 }
 
+export interface ScrapBuyerProfile {
+  id: string;
+  name: string;
+  notes?: string;
+  openHours?: string;
+  payTiming?: "na_hora" | "fim_do_dia" | "prazo";
+  lastUpdatedAt?: string;
+  pricesByMaterialId: Record<string, number>;
+}
+
+export interface RecyclingCashAdjustment {
+  id: string;
+  timestamp: string;
+  kind: "suprimento" | "sangria_fiado";
+  amount: number;
+  description: string;
+  paymentMethod?: "dinheiro" | "pix";
+  syncedPdvEventId?: string;
+}
+
+export interface ReportBuyerRow {
+  key: string;
+  buyerName: string;
+  salesCount: number;
+  soldKg: number;
+  soldLiters: number;
+  soldUnits: number;
+  totalRevenue: number;
+  totalCost: number;
+  totalProfit: number;
+  marginPct: number;
+  lastSaleTimestamp: string;
+}
+
+export interface RecyclingCashCycleClosure {
+  id: string;
+  closedAtIso: string;
+  closedAtLabel: string;
+  cycleStartedAtIso: string;
+  openingFloat: number;
+  suprimentosTotal?: number;
+  sangriasFiadoTotal?: number;
+  resaleCashReturned: number;
+  cashPaidOut: number;
+  collabSpentTotal: number;
+  pendingDebtReserved: number;
+  cashInDrawerBeforeDebt: number;
+  cashFreeAfterDebt: number;
+  realNetProfit: number;
+  boughtKg: number;
+  boughtLiters: number;
+  soldKg: number;
+  soldLiters: number;
+  notes?: string;
+}
+
+export interface CashCycleHealthSummary {
+  cycleStartedAtIso: string;
+  openingFloat: number;
+  suprimentosTotal: number;
+  sangriasFiadoTotal: number;
+  cycleAdjustments: RecyclingCashAdjustment[];
+  purchasesCount: number;
+  boughtKg: number;
+  boughtLiters: number;
+  collabSpentTotal: number;
+  collabPaidImmediate: number;
+  collabCaderninhoAdded: number;
+  caderninhoSettlementsPaid: number;
+  cashPaidOut: number;
+  livePendingCaderninhoDebt: number;
+  cycleUnpaidDebtEstimate: number;
+  salesCount: number;
+  soldKg: number;
+  soldLiters: number;
+  resaleCashReturned: number;
+  own100Value: number;
+  cashInDrawerBeforeDebt: number;
+  cashFreeAfterDebt: number;
+  realNetProfit: number;
+  profitAfterWithdrawals: number;
+  yardStockResaleValue: number;
+  yardStockCostValue: number;
+  healthStatus: "aguardando_revenda" | "risco_caixa" | "prejuizo" | "lucro_com_reserva" | "lucro_limpo";
+  headline: string;
+  plainExplanation: string;
+}
+
 export interface MaterialReportRow {
   id: string;
   name: string;
@@ -278,6 +366,7 @@ export interface ComputedRecyclingReport {
   cashFlowBalance: number; // Entrou em Vendas - Dinheiro que saiu pagando (na hora + acertos)
   totalCombinedProfit: number; // Lucro nas vendas + Coletas Próprias 100% não vendidas/ou já somadas claramente
   materialRows: MaterialReportRow[];
+  buyerRows: ReportBuyerRow[];
   timeline: ReportTimelineItem[];
 }
 
@@ -829,6 +918,78 @@ export function computeRecyclingPeriodReport({
     return b.timestamp.localeCompare(a.timestamp);
   });
 
+  // Agregar desempenho por Ferro Velho / Comprador
+  const buyerMap = new Map<string, ReportBuyerRow>();
+  const ensureBuyerRow = (rawName: string): ReportBuyerRow => {
+    const cleanName = (rawName || "").trim() || "Carrocinha / Revenda do Dia";
+    const key = cleanName.toLowerCase();
+    const existing = buyerMap.get(key);
+    if (existing) return existing;
+    const created: ReportBuyerRow = {
+      key,
+      buyerName: cleanName,
+      salesCount: 0,
+      soldKg: 0,
+      soldLiters: 0,
+      soldUnits: 0,
+      totalRevenue: 0,
+      totalCost: 0,
+      totalProfit: 0,
+      marginPct: 0,
+      lastSaleTimestamp: ""
+    };
+    buyerMap.set(key, created);
+    return created;
+  };
+
+  filteredScrapSales.forEach((sale) => {
+    const bRow = ensureBuyerRow(sale.buyerName);
+    const w = roundWeightKg(Number(sale.weightKg) || 0);
+    const u = Math.max(0, Math.round(Number(sale.units) || 0));
+    const rev = roundCurrencyBrl(Number(sale.revenueReceived) || 0);
+    const isOwn = sale.originType === "coleta_propria";
+    const cost = isOwn ? 0 : roundCurrencyBrl(Number(sale.estimatedBuyCost) || 0);
+    const profit = isOwn ? rev : Number((rev - cost).toFixed(2));
+    const saleUnit = resolveScrapMaterialUnit({
+      unitType: sale.unitType,
+      id: sale.materialId,
+      name: sale.materialName
+    });
+
+    bRow.salesCount += 1;
+    if (saleUnit === "L") {
+      bRow.soldLiters = roundWeightKg(bRow.soldLiters + w);
+    } else {
+      bRow.soldKg = roundWeightKg(bRow.soldKg + w);
+    }
+    bRow.soldUnits += u;
+    bRow.totalRevenue = roundCurrencyBrl(bRow.totalRevenue + rev);
+    bRow.totalCost = roundCurrencyBrl(bRow.totalCost + cost);
+    bRow.totalProfit = Number((bRow.totalProfit + profit).toFixed(2));
+    if (!bRow.lastSaleTimestamp) bRow.lastSaleTimestamp = sale.timestamp;
+  });
+
+  filteredShipments.forEach((sh) => {
+    const bRow = ensureBuyerRow(sh.buyerName || "Usina de Vidros");
+    const w = roundWeightKg(Number(sh.totalWeightKg) || 0);
+    const u = Math.max(0, Math.round(Number(sh.totalBottles) || 0));
+    const rev = roundCurrencyBrl(Number(sh.grossRevenueReceived) || 0);
+
+    bRow.salesCount += 1;
+    bRow.soldKg = roundWeightKg(bRow.soldKg + w);
+    bRow.soldUnits += u;
+    bRow.totalRevenue = roundCurrencyBrl(bRow.totalRevenue + rev);
+    bRow.totalProfit = Number((bRow.totalRevenue - bRow.totalCost).toFixed(2));
+    if (!bRow.lastSaleTimestamp) bRow.lastSaleTimestamp = sh.timestamp;
+  });
+
+  const buyerRows = Array.from(buyerMap.values())
+    .map((b) => ({
+      ...b,
+      marginPct: b.totalRevenue > 0 ? Number(((b.totalProfit / b.totalRevenue) * 100).toFixed(1)) : 0
+    }))
+    .sort((a, b) => b.totalRevenue - a.totalRevenue);
+
   return {
     period,
     periodLabel,
@@ -888,6 +1049,7 @@ export function computeRecyclingPeriodReport({
     cashFlowBalance,
     totalCombinedProfit,
     materialRows,
+    buyerRows,
     timeline
   };
 }
@@ -941,7 +1103,299 @@ export function buildDailyReportWhatsAppText(report: ComputedRecyclingReport): s
     });
   }
 
+  if (report.buyerRows.length > 0) {
+    lines.push(``, `🏭 *POR FERRO VELHO / COMPRADOR:*`);
+    report.buyerRows.forEach((b) => {
+      lines.push(
+        `• ${b.buyerName} (${b.salesCount}x): ${formatWeightKgDetailed(b.soldKg)} kg${b.soldLiters > 0 ? ` + ${formatWeightKgDetailed(b.soldLiters)} L` : ""} | Recebido R$ ${formatBrl(b.totalRevenue)} | Lucro ${b.totalProfit >= 0 ? "+" : ""}R$ ${formatBrl(b.totalProfit)}`
+      );
+    });
+  }
+
   return lines.join("\n");
+}
+
+export function parseRecordTimestampMs(timestamp?: string, fallbackId?: string): number {
+  const raw = String(timestamp || "").trim();
+  // Tenta extrair epoch de 13 dígitos embutido no ID primeiro para precisão exata de minuto/segundo
+  if (fallbackId) {
+    const epochMatch = String(fallbackId).match(/(\d{13})/);
+    if (epochMatch) {
+      const ms = Number(epochMatch[1]);
+      if (Number.isFinite(ms) && ms > 1577836800000) return ms;
+    }
+  }
+  const brMatch = raw.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[, ]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  if (brMatch) {
+    const day = Number(brMatch[1]);
+    const month = Number(brMatch[2]) - 1;
+    const year = Number(brMatch[3]);
+    const hh = Number(brMatch[4] || 0);
+    const mm = Number(brMatch[5] || 0);
+    const ss = Number(brMatch[6] || 0);
+    const dt = new Date(year, month, day, hh, mm, ss);
+    if (!Number.isNaN(dt.getTime())) return dt.getTime();
+  }
+  const isoMs = Date.parse(raw);
+  if (Number.isFinite(isoMs)) return isoMs;
+  return Date.now();
+}
+
+export function getDefaultCycleStartIso(now: Date = new Date()): string {
+  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  return startOfDay.toISOString();
+}
+
+export function computeCashCycleHealth({
+  openingFloat,
+  cycleStartedAtIso,
+  purchaseHistory,
+  paymentHistory,
+  scrapSalesHistory,
+  truckShipments,
+  collaborators,
+  otherScrapMaterials,
+  catalog,
+  sellPricePerKg,
+  cashAdjustments = []
+}: {
+  openingFloat: number;
+  cycleStartedAtIso: string;
+  purchaseHistory: ReportPurchaseTicket[];
+  paymentHistory: ReportPaymentReceipt[];
+  scrapSalesHistory: ReportScrapSaleRecord[];
+  truckShipments: ReportTruckShipment[];
+  collaborators: { id: string; isFounder?: boolean; balancePending: number }[];
+  otherScrapMaterials: ReportScrapMaterialItem[];
+  catalog: ReportBottleCatalogItem[];
+  sellPricePerKg: number;
+  cashAdjustments?: RecyclingCashAdjustment[];
+}): CashCycleHealthSummary {
+  const safeOpening = Math.max(0, roundCurrencyBrl(Number(openingFloat) || 0));
+  const parsedCycleStart = Date.parse(cycleStartedAtIso);
+  const cycleStartMs = Number.isFinite(parsedCycleStart)
+    ? parsedCycleStart
+    : Date.parse(getDefaultCycleStartIso());
+
+  const activePurchases = (purchaseHistory || []).filter(
+    (t) => !t.isCancelled && parseRecordTimestampMs(t.timestamp, t.id) >= cycleStartMs
+  );
+  const activePayments = (paymentHistory || []).filter(
+    (p) => !p.isCancelled && parseRecordTimestampMs(p.timestamp, p.id) >= cycleStartMs
+  );
+  const activeSales = (scrapSalesHistory || []).filter(
+    (s) => !s.isCancelled && parseRecordTimestampMs(s.timestamp, s.id) >= cycleStartMs
+  );
+  const activeShipments = (truckShipments || []).filter(
+    (sh) => parseRecordTimestampMs(sh.timestamp, sh.id) >= cycleStartMs
+  );
+  const cycleAdjustments = (cashAdjustments || []).filter(
+    (adj) => parseRecordTimestampMs(adj.timestamp, adj.id) >= cycleStartMs
+  );
+
+  let suprimentosTotal = 0;
+  let sangriasFiadoTotal = 0;
+  cycleAdjustments.forEach((adj) => {
+    const amt = Math.max(0, roundCurrencyBrl(Number(adj.amount) || 0));
+    if (adj.kind === "suprimento") suprimentosTotal = roundCurrencyBrl(suprimentosTotal + amt);
+    else sangriasFiadoTotal = roundCurrencyBrl(sangriasFiadoTotal + amt);
+  });
+
+  let boughtKg = 0;
+  let boughtLiters = 0;
+  let collabSpentTotal = 0;
+  let collabPaidImmediate = 0;
+  let collabCaderninhoAdded = 0;
+  let own100Value = 0;
+
+  activePurchases.forEach((t) => {
+    const split = t.isScrapPurchase
+      ? splitTicketKgAndLiters(t.items || [], Number(t.totalWeightKg) || 0)
+      : { kgTotal: roundWeightKg(Number(t.totalWeightKg) || 0), litersTotal: 0 };
+    boughtKg = roundWeightKg(boughtKg + split.kgTotal);
+    boughtLiters = roundWeightKg(boughtLiters + split.litersTotal);
+
+    if (t.isFounder) {
+      own100Value = roundCurrencyBrl(own100Value + roundCurrencyBrl(Number(t.expectedPlantRevenue) || Number(t.totalPaid) || 0));
+      return;
+    }
+
+    const totalVal = getTicketEffectiveMonetaryValue(t);
+    let paidNow = 0;
+    if (t.paymentStatus === "pago_na_hora") {
+      paidNow = totalVal;
+    } else if (t.paymentStatus === "parcial") {
+      paidNow = Math.min(totalVal, Math.max(0, roundCurrencyBrl(Number(t.paidNowAmount) || 0)));
+    } else if (t.paymentStatus === "so_estoque") {
+      paidNow = 0;
+    }
+    const addedDebt = t.paymentStatus === "so_estoque" ? 0 : Math.max(0, roundCurrencyBrl(totalVal - paidNow));
+
+    if (t.paymentStatus !== "so_estoque") {
+      collabSpentTotal = roundCurrencyBrl(collabSpentTotal + totalVal);
+    }
+    collabPaidImmediate = roundCurrencyBrl(collabPaidImmediate + paidNow);
+    collabCaderninhoAdded = roundCurrencyBrl(collabCaderninhoAdded + addedDebt);
+  });
+
+  const caderninhoSettlementsPaid = roundCurrencyBrl(
+    activePayments.reduce((s, p) => s + Math.max(0, roundCurrencyBrl(Number(p.amountPaid) || 0)), 0)
+  );
+  const cashPaidOut = roundCurrencyBrl(collabPaidImmediate + caderninhoSettlementsPaid);
+
+  const livePendingCaderninhoDebt = roundCurrencyBrl(
+    (collaborators || [])
+      .filter((c) => !c.isFounder)
+      .reduce((s, c) => s + Math.max(0, roundCurrencyBrl(Number(c.balancePending) || 0)), 0)
+  );
+  const cycleUnpaidDebtEstimate = Math.max(
+    0,
+    roundCurrencyBrl(collabCaderninhoAdded - caderninhoSettlementsPaid)
+  );
+
+  let soldKg = 0;
+  let soldLiters = 0;
+  let resaleCashReturned = 0;
+
+  activeSales.forEach((s) => {
+    const w = roundWeightKg(Number(s.weightKg) || 0);
+    const unit = resolveScrapMaterialUnit({
+      unitType: s.unitType,
+      id: s.materialId,
+      name: s.materialName
+    });
+    if (unit === "L") soldLiters = roundWeightKg(soldLiters + w);
+    else soldKg = roundWeightKg(soldKg + w);
+    resaleCashReturned = roundCurrencyBrl(resaleCashReturned + Math.max(0, roundCurrencyBrl(Number(s.revenueReceived) || 0)));
+  });
+
+  activeShipments.forEach((sh) => {
+    soldKg = roundWeightKg(soldKg + (Number(sh.totalWeightKg) || 0));
+    resaleCashReturned = roundCurrencyBrl(resaleCashReturned + Math.max(0, roundCurrencyBrl(Number(sh.grossRevenueReceived) || 0)));
+  });
+
+  const cashInDrawerBeforeDebt = roundCurrencyBrl(
+    safeOpening + suprimentosTotal + resaleCashReturned - cashPaidOut - sangriasFiadoTotal
+  );
+  const cashFreeAfterDebt = roundCurrencyBrl(cashInDrawerBeforeDebt - livePendingCaderninhoDebt);
+  // Lucro operacional REAL da reciclagem = Retorno das revendas - Tudo o que custou comprar (pago + caderninho)
+  const realNetProfit = Number((resaleCashReturned - collabSpentTotal).toFixed(2));
+  // Quanto sobra DO LUCRO após suas retiradas pessoais / sangrias diárias
+  const profitAfterWithdrawals = Number((realNetProfit - sangriasFiadoTotal).toFixed(2));
+
+  let yardStockResaleValue = 0;
+  let yardStockCostValue = 0;
+  (otherScrapMaterials || []).forEach((m) => {
+    const qty = roundWeightKg(Number(m.stockKg) || 0);
+    if (qty <= 0) return;
+    yardStockCostValue = roundCurrencyBrl(yardStockCostValue + qty * Math.max(0, Number(m.buyPricePerKg) || 0));
+    yardStockResaleValue = roundCurrencyBrl(yardStockResaleValue + qty * Math.max(0, Number(m.sellPricePerKg) || 0));
+  });
+  (catalog || []).forEach((b) => {
+    const un = Math.max(0, Math.round(Number(b.stockUnits) || 0));
+    if (un <= 0) return;
+    const kg = (un * Math.max(0, Number(b.unitWeightGrams) || 0)) / 1000;
+    yardStockResaleValue = roundCurrencyBrl(yardStockResaleValue + kg * Math.max(0, sellPricePerKg || 0));
+  });
+
+  let healthStatus: CashCycleHealthSummary["healthStatus"] = "lucro_limpo";
+  let headline = "Caixa Saudável & Lucrativo!";
+  let plainExplanation = "";
+
+  const sangriaNote =
+    sangriasFiadoTotal > 0 ? ` e R$ ${formatBrl(sangriasFiadoTotal)} em retiradas/sangrias` : "";
+  const suprimentoNote =
+    suprimentosTotal > 0 ? ` (+R$ ${formatBrl(suprimentosTotal)} de suprimento)` : "";
+
+  if (resaleCashReturned <= 0 && (cashPaidOut > 0 || livePendingCaderninhoDebt > 0 || sangriasFiadoTotal > 0)) {
+    healthStatus = "aguardando_revenda";
+    headline = "Aguardando retorno da carrocinha / revenda";
+    plainExplanation = `Você já pagou R$ ${formatBrl(cashPaidOut)} no portão${sangriaNote}${
+      livePendingCaderninhoDebt > 0 ? ` e deve R$ ${formatBrl(livePendingCaderninhoDebt)} no Caderninho` : ""
+    }. Assim que lançar o retorno da revenda, o app mostra seu Lucro Real e quanto sobra para girar o caixa.`;
+  } else if (cashFreeAfterDebt < 0) {
+    healthStatus = "risco_caixa";
+    headline = "Alerta: Faltou dinheiro no caixa após separar dívidas e retiradas!";
+    plainExplanation = `Com R$ ${formatBrl(resaleCashReturned)} de retorno${suprimentoNote}, descontando R$ ${formatBrl(cashPaidOut)} no portão${sangriaNote} e R$ ${formatBrl(livePendingCaderninhoDebt)} do Caderninho, faltam R$ ${formatBrl(Math.abs(cashFreeAfterDebt))} para fechar o caixa.${
+      yardStockResaleValue > 0 ? ` Você ainda tem R$ ${formatBrl(yardStockResaleValue)} em material no pátio.` : ""
+    }`;
+  } else if (realNetProfit < 0 && activePurchases.length > 0) {
+    healthStatus = "prejuizo";
+    headline = "Atenção: Retorno abaixo do comprado neste ciclo";
+    plainExplanation = `Entrou R$ ${formatBrl(resaleCashReturned)}, mas suas compras somam R$ ${formatBrl(collabSpentTotal)}. Confira se ainda falta vender material do pátio (R$ ${formatBrl(yardStockResaleValue)}) ou se o ferro velho abaixou o preço na hora.`;
+  } else if (sangriasFiadoTotal > 0 && profitAfterWithdrawals < 0) {
+    healthStatus = "lucro_com_reserva";
+    headline = `Lucro Real +R$ ${formatBrl(realNetProfit)}, mas retiradas morderam R$ ${formatBrl(Math.abs(profitAfterWithdrawals))} do caixa!`;
+    plainExplanation = `Na reciclagem você lucrou +R$ ${formatBrl(realNetProfit)} (Retorno R$ ${formatBrl(resaleCashReturned)} − Compras R$ ${formatBrl(collabSpentTotal)}). Porém, suas retiradas pessoais/sangrias somaram R$ ${formatBrl(sangriasFiadoTotal)}, então usou todo o lucro e mais R$ ${formatBrl(Math.abs(profitAfterWithdrawals))} do capital do caixa. Sobraram R$ ${formatBrl(cashFreeAfterDebt)} livres para voltar a comprar.`;
+  } else if (livePendingCaderninhoDebt > 0 || sangriasFiadoTotal > 0) {
+    healthStatus = "lucro_com_reserva";
+    headline = `Lucro Real +R$ ${formatBrl(realNetProfit)} · Sobram R$ ${formatBrl(cashFreeAfterDebt)} livres no caixa!`;
+    plainExplanation = `Retorno R$ ${formatBrl(resaleCashReturned)} − Compras totais R$ ${formatBrl(collabSpentTotal)} = Lucro Real +R$ ${formatBrl(realNetProfit)}.${
+      sangriasFiadoTotal > 0
+        ? ` Tirando R$ ${formatBrl(sangriasFiadoTotal)} dos seus gastos/sangrias, ainda sobram +R$ ${formatBrl(profitAfterWithdrawals)} de lucro livre.`
+        : ""
+    } Separando R$ ${formatBrl(livePendingCaderninhoDebt)} do Caderninho, ficam R$ ${formatBrl(cashFreeAfterDebt)} livres na gaveta para girar.`;
+  } else {
+    healthStatus = "lucro_limpo";
+    headline = `Lucro Real +R$ ${formatBrl(realNetProfit)} · R$ ${formatBrl(cashFreeAfterDebt)} livres para girar!`;
+    plainExplanation = `Você abriu com R$ ${formatBrl(safeOpening)}${suprimentoNote}, comprou R$ ${formatBrl(collabSpentTotal)} e voltou R$ ${formatBrl(resaleCashReturned)} da revenda. Seu Lucro Real foi +R$ ${formatBrl(realNetProfit)} e você tem R$ ${formatBrl(cashFreeAfterDebt)} livres para continuar comprando amanhã.`;
+  }
+
+  return {
+    cycleStartedAtIso: new Date(cycleStartMs).toISOString(),
+    openingFloat: safeOpening,
+    suprimentosTotal,
+    sangriasFiadoTotal,
+    cycleAdjustments,
+    purchasesCount: activePurchases.length,
+    boughtKg,
+    boughtLiters,
+    collabSpentTotal,
+    collabPaidImmediate,
+    collabCaderninhoAdded,
+    caderninhoSettlementsPaid,
+    cashPaidOut,
+    livePendingCaderninhoDebt,
+    cycleUnpaidDebtEstimate,
+    salesCount: activeSales.length + activeShipments.length,
+    soldKg,
+    soldLiters,
+    resaleCashReturned,
+    own100Value,
+    cashInDrawerBeforeDebt,
+    cashFreeAfterDebt,
+    realNetProfit,
+    profitAfterWithdrawals,
+    yardStockResaleValue,
+    yardStockCostValue,
+    healthStatus,
+    headline,
+    plainExplanation
+  };
+}
+
+export function buildCycleClosureWhatsAppText(c: RecyclingCashCycleClosure): string {
+  const profitAfterDraw = Number((c.realNetProfit - (c.sangriasFiadoTotal || 0)).toFixed(2));
+  return [
+    `🔒 *FECHAMENTO DE CAIXA — FERRO VELHO / RECICLAGEM*`,
+    `Fechado em: *${c.closedAtLabel}*`,
+    ``,
+    `💵 *Abertura (Capital para Comprar):* R$ ${formatBrl(c.openingFloat)}`,
+    ...((c.suprimentosTotal || 0) > 0 ? [`➕ *Suprimentos (Reforço):* +R$ ${formatBrl(c.suprimentosTotal || 0)}`] : []),
+    `🚚 *Retorno da Revenda:* +R$ ${formatBrl(c.resaleCashReturned)} (${formatWeightKgDetailed(c.soldKg)} kg${c.soldLiters > 0 ? ` + ${formatWeightKgDetailed(c.soldLiters)} L` : ""})`,
+    `🛒 *Total Comprado (Pago + Caderninho):* R$ ${formatBrl(c.collabSpentTotal)}`,
+    `📈 *LUCRO REAL DA RECICLAGEM:* *${c.realNetProfit >= 0 ? "+" : ""}R$ ${formatBrl(c.realNetProfit)}*`,
+    ``,
+    `📓 *Reserva do Caderninho (Não é seu):* −R$ ${formatBrl(c.pendingDebtReserved)}`,
+    ...((c.sangriasFiadoTotal || 0) > 0
+      ? [
+          `💸 *Retiradas Pessoais / Sangrias:* −R$ ${formatBrl(c.sangriasFiadoTotal || 0)}`,
+          `🧾 *Lucro após retiradas:* ${profitAfterDraw >= 0 ? "+" : ""}R$ ${formatBrl(profitAfterDraw)}`
+        ]
+      : []),
+    ``,
+    `✅ *SOBROU LIVRE P/ VOLTAR PRO CAIXA:* *R$ ${formatBrl(c.cashFreeAfterDebt)}*`
+  ].join("\n");
 }
 
 export function buildDailyReportReceiptPayload({
@@ -995,6 +1449,15 @@ export function buildDailyReportReceiptPayload({
       bold: true
     }
   ];
+
+  report.buyerRows.slice(0, 6).forEach((b) => {
+    lines.push({
+      left: `FV: ${b.buyerName.toUpperCase().slice(0, 18)}`,
+      right: `R$ ${formatBrl(b.totalRevenue)}`,
+      detail: `${formatWeightKgDetailed(b.soldKg)}kg | Lucro ${b.totalProfit >= 0 ? "+" : ""}R$ ${formatBrl(b.totalProfit)} (${b.marginPct}%)`,
+      bold: false
+    });
+  });
 
   report.materialRows.slice(0, 10).forEach((r) => {
     const u = r.unitType || "kg";

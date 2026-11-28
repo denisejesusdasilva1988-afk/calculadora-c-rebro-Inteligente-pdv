@@ -1,22 +1,37 @@
 import React, { useMemo, useState } from "react";
 import {
+  AlertTriangle,
   BarChart3,
+  BookOpen,
   Calendar,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Crown,
   Download,
+  Lock,
+  MinusCircle,
   Package,
+  PlusCircle,
   Printer,
+  RotateCcw,
   Share2,
+  Shirt,
   TrendingUp,
   Truck,
-  Wallet
+  Wallet,
+  X
 } from "lucide-react";
-import { formatBrl, formatWeightKgDetailed } from "../../utils/scrapHardwareHelper";
+import { formatBrl, formatWeightKgDetailed, roundCurrencyBrl } from "../../utils/scrapHardwareHelper";
 import {
+  buildCycleClosureWhatsAppText,
   buildDailyReportReceiptPayload,
   buildDailyReportWhatsAppText,
+  computeCashCycleHealth,
   computeRecyclingPeriodReport,
   formatDateKeyToPtBr,
+  RecyclingCashAdjustment,
+  RecyclingCashCycleClosure,
   ReportBottleCatalogItem,
   ReportPaymentReceipt,
   ReportPeriodFilter,
@@ -25,9 +40,11 @@ import {
   ReportScrapSaleRecord,
   ReportSectorFilter,
   ReportTruckShipment,
+  ScrapBuyerProfile,
   toLocalDateKey
 } from "../../utils/scrapReportsHelper";
 import { ThermalCanvasReceiptPayload } from "../../utils/thermalPrinterHelper";
+import { ScrapBuyersCompareCard } from "./ScrapBuyersCompareCard";
 
 interface RecyclingReportsPanelProps {
   purchaseHistory: ReportPurchaseTicket[];
@@ -36,11 +53,27 @@ interface RecyclingReportsPanelProps {
   truckShipments: ReportTruckShipment[];
   catalog: ReportBottleCatalogItem[];
   otherScrapMaterials: ReportScrapMaterialItem[];
+  collaborators: { id: string; isFounder?: boolean; balancePending: number }[];
+  scrapBuyers: ScrapBuyerProfile[];
+  cashCycleOpeningFloat: number;
+  cashCycleStartedAtIso: string;
+  cashCycleClosings: RecyclingCashCycleClosure[];
+  cashAdjustments: RecyclingCashAdjustment[];
   sellPricePerKg: number;
   storeName: string;
   storeCnpj?: string;
   isGeneratingFunPrint: boolean;
-  onOpenCarrocinhaBatchSaleModal: () => void;
+  onSaveScrapBuyers: (nextBuyers: ScrapBuyerProfile[]) => void;
+  onUpdateOpeningFloat: (nextFloat: number) => void;
+  onAddCashAdjustment: (adj: {
+    kind: "suprimento" | "sangria_fiado";
+    amount: number;
+    description: string;
+    paymentMethod: "dinheiro" | "pix";
+  }) => void;
+  onRemoveCashAdjustment: (adjId: string) => void;
+  onCloseCashCycle: (closure: RecyclingCashCycleClosure, nextOpeningFloat: number) => void;
+  onOpenCarrocinhaBatchSaleModal: (buyerId?: string) => void;
   onOpenSingleScrapSaleModal: (materialId: string) => void;
   onOpenGlassDispatchModal: () => void;
   onPrintReport57mm: (payload: ThermalCanvasReceiptPayload) => void;
@@ -55,10 +88,21 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
   truckShipments,
   catalog,
   otherScrapMaterials,
+  collaborators,
+  scrapBuyers,
+  cashCycleOpeningFloat,
+  cashCycleStartedAtIso,
+  cashCycleClosings,
+  cashAdjustments,
   sellPricePerKg,
   storeName,
   storeCnpj,
   isGeneratingFunPrint,
+  onSaveScrapBuyers,
+  onUpdateOpeningFloat,
+  onAddCashAdjustment,
+  onRemoveCashAdjustment,
+  onCloseCashCycle,
   onOpenCarrocinhaBatchSaleModal,
   onOpenSingleScrapSaleModal,
   onOpenGlassDispatchModal,
@@ -72,6 +116,19 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
   const [timelineKindFilter, setTimelineKindFilter] = useState<
     "todos" | "entradas" | "vendas" | "acertos"
   >("todos");
+  const [openingDraft, setOpeningDraft] = useState<string>(() =>
+    cashCycleOpeningFloat > 0 ? String(cashCycleOpeningFloat).replace(".", ",") : "0,00"
+  );
+  const [showCloseCycleConfirm, setShowCloseCycleConfirm] = useState<boolean>(false);
+  const [nextFloatAfterCloseInput, setNextFloatAfterCloseInput] = useState<string>("");
+  const [closureNotesInput, setClosureNotesInput] = useState<string>("");
+  const [showClosedCyclesList, setShowClosedCyclesList] = useState<boolean>(false);
+  const [adjKindDraft, setAdjKindDraft] = useState<"suprimento" | "sangria_fiado" | null>(null);
+  const [adjAmountInput, setAdjAmountInput] = useState<string>("");
+  const [adjDescInput, setAdjDescInput] = useState<string>("");
+  const [adjMethod, setAdjMethod] = useState<"dinheiro" | "pix">("dinheiro");
+  const [showCashGuide, setShowCashGuide] = useState<boolean>(false);
+  const [reinvestGoalDraft, setReinvestGoalDraft] = useState<string>("20,00");
 
   const report = useMemo(
     () =>
@@ -128,6 +185,101 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
       ? report.todayKey
       : period;
 
+  const cashHealth = useMemo(
+    () =>
+      computeCashCycleHealth({
+        openingFloat: cashCycleOpeningFloat,
+        cycleStartedAtIso: cashCycleStartedAtIso,
+        purchaseHistory,
+        paymentHistory,
+        scrapSalesHistory,
+        truckShipments,
+        collaborators,
+        otherScrapMaterials,
+        catalog,
+        sellPricePerKg,
+        cashAdjustments
+      }),
+    [
+      cashCycleOpeningFloat,
+      cashCycleStartedAtIso,
+      purchaseHistory,
+      paymentHistory,
+      scrapSalesHistory,
+      truckShipments,
+      collaborators,
+      otherScrapMaterials,
+      catalog,
+      sellPricePerKg,
+      cashAdjustments
+    ]
+  );
+
+  const cycleStartLabel = useMemo(() => {
+    const ms = Date.parse(cashHealth.cycleStartedAtIso);
+    return Number.isFinite(ms) ? new Date(ms).toLocaleString("pt-BR") : "Início do dia";
+  }, [cashHealth.cycleStartedAtIso]);
+
+  const handleOpenCloseCycleDrawer = () => {
+    const suggestedNext = Math.max(0, roundCurrencyBrl(cashHealth.cashFreeAfterDebt));
+    setNextFloatAfterCloseInput(suggestedNext.toFixed(2).replace(".", ","));
+    setClosureNotesInput("");
+    setShowCloseCycleConfirm(true);
+  };
+
+  const handleSubmitCashAdjustment = () => {
+    if (!adjKindDraft) return;
+    const val = Math.max(0, roundCurrencyBrl(parseFloat(adjAmountInput.replace(",", ".")) || 0));
+    if (val <= 0) return;
+    const desc =
+      adjDescInput.trim() ||
+      (adjKindDraft === "sangria_fiado"
+        ? "Sangria / Fiado de boca pago na volta"
+        : "Suprimento de troco colocado no caixa");
+    onAddCashAdjustment({
+      kind: adjKindDraft,
+      amount: val,
+      description: desc,
+      paymentMethod: adjMethod
+    });
+    setAdjKindDraft(null);
+    setAdjAmountInput("");
+    setAdjDescInput("");
+  };
+
+  const handleConfirmCloseCycle = () => {
+    const nextFloat = Math.max(
+      0,
+      roundCurrencyBrl(parseFloat(nextFloatAfterCloseInput.replace(",", ".")) || 0)
+    );
+    const now = new Date();
+    const closure: RecyclingCashCycleClosure = {
+      id: `cycle_close_${now.getTime()}`,
+      closedAtIso: now.toISOString(),
+      closedAtLabel: now.toLocaleString("pt-BR"),
+      cycleStartedAtIso: cashHealth.cycleStartedAtIso,
+      openingFloat: cashHealth.openingFloat,
+      suprimentosTotal: cashHealth.suprimentosTotal,
+      sangriasFiadoTotal: cashHealth.sangriasFiadoTotal,
+      resaleCashReturned: cashHealth.resaleCashReturned,
+      cashPaidOut: cashHealth.cashPaidOut,
+      collabSpentTotal: cashHealth.collabSpentTotal,
+      pendingDebtReserved: cashHealth.livePendingCaderninhoDebt,
+      cashInDrawerBeforeDebt: cashHealth.cashInDrawerBeforeDebt,
+      cashFreeAfterDebt: cashHealth.cashFreeAfterDebt,
+      realNetProfit: cashHealth.realNetProfit,
+      boughtKg: cashHealth.boughtKg,
+      boughtLiters: cashHealth.boughtLiters,
+      soldKg: cashHealth.soldKg,
+      soldLiters: cashHealth.soldLiters,
+      notes: closureNotesInput.trim() || undefined
+    };
+    onCloseCashCycle(closure, nextFloat);
+    setOpeningDraft(nextFloat.toFixed(2).replace(".", ","));
+    setShowCloseCycleConfirm(false);
+    setShowClosedCyclesList(true);
+  };
+
   return (
     <div className="space-y-5 text-left">
       {/* CABEÇALHO DO PAINEL DE RELATÓRIOS & BAIXA DIÁRIA DA CARROCINHA */}
@@ -155,7 +307,7 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={onOpenCarrocinhaBatchSaleModal}
+              onClick={() => onOpenCarrocinhaBatchSaleModal()}
               className="min-h-[48px] px-4 py-2.5 bg-gradient-to-r from-cyan-400 to-emerald-400 hover:from-cyan-300 hover:to-emerald-300 active:scale-[0.98] text-slate-950 font-black text-xs sm:text-sm rounded-xl shadow-lg shadow-cyan-500/20 flex items-center gap-2 cursor-pointer touch-manipulation whitespace-nowrap shrink-0"
             >
               <Truck className="w-4 h-4 shrink-0" />
@@ -292,6 +444,570 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
         </div>
       </div>
 
+      {/* RAIO-X FINANCEIRO DO CAIXA & FECHAMENTO DE CICLO (PRA NÃO QUEBRAR NEM CONFUNDIR COM BRECHÓ) */}
+      <div
+        className={`rounded-3xl p-4 sm:p-5 border-2 shadow-xl space-y-4 ${
+          cashHealth.healthStatus === "risco_caixa" || cashHealth.healthStatus === "prejuizo"
+            ? "bg-gradient-to-br from-rose-950/35 via-slate-900 to-slate-950 border-rose-500/45"
+            : cashHealth.healthStatus === "aguardando_revenda"
+            ? "bg-gradient-to-br from-amber-950/30 via-slate-900 to-slate-950 border-amber-400/45"
+            : "bg-gradient-to-br from-emerald-950/35 via-slate-900 to-cyan-950/20 border-emerald-500/45"
+        }`}
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/10 pb-3.5">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 flex-wrap text-[11px] font-black">
+              <span className="text-emerald-300">Raio-X do Caixa (Ferro Velho)</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-slate-400">Ciclo aberto desde {cycleStartLabel}</span>
+            </div>
+            <h4 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
+              {cashHealth.healthStatus === "risco_caixa" || cashHealth.healthStatus === "prejuizo" ? (
+                <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+              )}
+              <span>{cashHealth.headline}</span>
+            </h4>
+            <p className="text-xs text-slate-200 leading-relaxed max-w-3xl">
+              {cashHealth.plainExplanation}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setAdjKindDraft(adjKindDraft === "suprimento" ? null : "suprimento");
+                setAdjDescInput("Troco colocado do bolso (Suprimento)");
+              }}
+              className={`min-h-[44px] px-3 py-2 font-black text-xs rounded-xl border flex items-center gap-1.5 cursor-pointer touch-manipulation ${
+                adjKindDraft === "suprimento"
+                  ? "bg-emerald-500 text-slate-950 border-emerald-400"
+                  : "bg-slate-950 hover:bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+              }`}
+            >
+              <PlusCircle className="w-4 h-4 shrink-0" />
+              <span>+ Suprimento</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAdjKindDraft(adjKindDraft === "sangria_fiado" ? null : "sangria_fiado");
+                setAdjDescInput("Fiado de boca pago na volta");
+              }}
+              className={`min-h-[44px] px-3 py-2 font-black text-xs rounded-xl border flex items-center gap-1.5 cursor-pointer touch-manipulation ${
+                adjKindDraft === "sangria_fiado"
+                  ? "bg-rose-500 text-white border-rose-400"
+                  : "bg-slate-950 hover:bg-rose-500/15 text-rose-300 border-rose-500/40"
+              }`}
+            >
+              <MinusCircle className="w-4 h-4 shrink-0" />
+              <span>− Sangria / Fiado</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenCloseCycleDrawer}
+              className="min-h-[46px] px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase rounded-xl shadow-lg flex items-center gap-2 cursor-pointer touch-manipulation"
+            >
+              <Lock className="w-4 h-4 shrink-0" />
+              <span>Fechar Caixa &amp; Recomeçar</span>
+            </button>
+            {cashCycleClosings.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowClosedCyclesList((v) => !v)}
+                className="min-h-[44px] px-3 py-2 bg-slate-950 hover:bg-slate-800 text-slate-200 font-bold text-xs rounded-xl border border-white/15 cursor-pointer"
+              >
+                {showClosedCyclesList ? "Ocultar Fechados" : `Fechamentos (${cashCycleClosings.length})`}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* FORMULÁRIO RÁPIDO DE SUPRIMENTO (+) OU SANGRIA / FIADO DE BOCA (−) */}
+        {adjKindDraft && (
+          <div
+            className={`p-3.5 bg-slate-950 rounded-2xl border-2 space-y-2.5 text-xs ${
+              adjKindDraft === "suprimento" ? "border-emerald-400/60" : "border-rose-400/60"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <strong
+                className={`text-sm font-black ${
+                  adjKindDraft === "suprimento" ? "text-emerald-300" : "text-rose-300"
+                }`}
+              >
+                {adjKindDraft === "suprimento"
+                  ? "➕ Suprimento: Colocar Dinheiro no Caixa (Troco / Reforço)"
+                  : "➖ Sangria / Pagar Fiado de Boca (Tirar Dinheiro do Caixa)"}
+              </strong>
+              <button
+                type="button"
+                onClick={() => setAdjKindDraft(null)}
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {(adjKindDraft === "sangria_fiado"
+                ? [
+                    "Gasto Pessoal (Casa / Lanche)",
+                    "Cigarro / Bebida",
+                    "Ajuda / Marido",
+                    "Fiado de boca pago"
+                  ]
+                : [
+                    "Voltar dinheiro pro caixa (Suprimento)",
+                    "Reforço de troco colocado do bolso",
+                    "Devolução de dinheiro"
+                  ]
+              ).map((presetLabel) => (
+                <button
+                  key={presetLabel}
+                  type="button"
+                  onClick={() => setAdjDescInput(presetLabel)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                    adjDescInput === presetLabel
+                      ? "bg-cyan-400 text-slate-950 border-cyan-300"
+                      : "bg-slate-900 text-slate-300 border-white/10 hover:border-cyan-400/40"
+                  }`}
+                >
+                  {presetLabel}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+              <div className="sm:col-span-3 flex items-center gap-1.5 bg-slate-900 border border-white/15 rounded-xl px-2.5 min-h-[42px]">
+                <span className="font-mono font-bold text-slate-400">R$</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={adjAmountInput}
+                  onChange={(e) => setAdjAmountInput(e.target.value)}
+                  placeholder="Ex: 6,00"
+                  className="w-full bg-transparent font-mono font-black text-white text-sm outline-none"
+                />
+              </div>
+              <input
+                type="text"
+                value={adjDescInput}
+                onChange={(e) => setAdjDescInput(e.target.value)}
+                placeholder="Motivo (ex: Paguei R$ 6 do fiado de boca)"
+                className="sm:col-span-5 min-h-[42px] bg-slate-900 border border-white/15 rounded-xl px-3 text-xs text-white outline-none"
+              />
+              <div className="sm:col-span-2 flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-white/10">
+                {(["dinheiro", "pix"] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setAdjMethod(m)}
+                    className={`flex-1 min-h-[34px] rounded-lg text-[11px] font-black uppercase cursor-pointer ${
+                      adjMethod === m ? "bg-cyan-400 text-slate-950" : "text-slate-300"
+                    }`}
+                  >
+                    {m === "dinheiro" ? "Dinheiro" : "Pix"}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={handleSubmitCashAdjustment}
+                className={`sm:col-span-2 min-h-[42px] px-3 font-black text-xs uppercase rounded-xl cursor-pointer ${
+                  adjKindDraft === "suprimento"
+                    ? "bg-emerald-500 hover:bg-emerald-400 text-slate-950"
+                    : "bg-rose-500 hover:bg-rose-400 text-white"
+                }`}
+              >
+                Lançar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* AVISO DE SEPARAÇÃO BRECHÓ vs FERRO VELHO + INPUT DA ABERTURA DE CAIXA */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+          <div className="lg:col-span-5 p-3 bg-slate-950 rounded-2xl border border-cyan-500/30 space-y-2">
+            <label className="text-[11px] font-black uppercase text-cyan-300 block">
+              💵 Com Quanto Abri o Caixa do Ferro Velho Hoje? (R$)
+            </label>
+            <div className="flex items-center gap-2 flex-wrap">
+              <input
+                type="text"
+                inputMode="decimal"
+                value={openingDraft}
+                onChange={(e) => {
+                  setOpeningDraft(e.target.value);
+                  const val = Math.max(0, roundCurrencyBrl(parseFloat(e.target.value.replace(",", ".")) || 0));
+                  onUpdateOpeningFloat(val);
+                }}
+                placeholder="Ex: 26,00"
+                className="w-28 min-h-[42px] bg-slate-900 border border-cyan-500/45 rounded-xl px-2.5 text-center font-mono font-black text-white text-base outline-none"
+              />
+              <div className="flex items-center gap-1 flex-wrap">
+                {[0, 20, 26, 50, 100].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      setOpeningDraft(preset.toFixed(2).replace(".", ","));
+                      onUpdateOpeningFloat(preset);
+                    }}
+                    className={`min-h-[34px] px-2.5 rounded-lg font-mono font-bold text-[11px] border cursor-pointer ${
+                      Math.abs(cashCycleOpeningFloat - preset) < 0.01
+                        ? "bg-cyan-400 text-slate-950 border-cyan-300"
+                        : "bg-slate-900 text-slate-300 border-white/10 hover:border-cyan-400/40"
+                    }`}
+                  >
+                    R$ {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 p-3 bg-slate-950/90 rounded-2xl border border-purple-500/30 flex items-start gap-2.5 text-xs">
+            <Shirt className="w-5 h-5 text-purple-300 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 text-slate-300 leading-relaxed">
+              <strong className="text-purple-200 block">
+                Brechó (Roupas / Calças) 100% Separado do Ferro Velho
+              </strong>
+              <span>
+                Compras e vendas de roupas (ex: calças de brechó) ficam apenas na aba{" "}
+                <strong className="text-white">Brechó</strong> do PDV. Este caixa acima contabiliza{" "}
+                <strong className="text-emerald-300">somente Reciclagem e Vidros</strong> para nunca misturar suas contas.
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* EQUAÇÃO DO CAIXA EM 4 BLOCOS VISUAIS (LUCRO REAL VS RETIRADAS PESSOAIS VS CAPITAL) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 tabular-nums">
+          <div className="p-3 bg-slate-950 rounded-2xl border border-emerald-500/40 space-y-0.5">
+            <span className="text-[10.5px] font-bold text-emerald-300 block">
+              1. Lucro REAL da Reciclagem
+            </span>
+            <strong
+              className={`text-lg font-mono font-black block ${
+                cashHealth.realNetProfit >= 0 ? "text-emerald-400" : "text-rose-400"
+              }`}
+            >
+              {cashHealth.realNetProfit >= 0 ? "+" : ""}R$ {formatBrl(cashHealth.realNetProfit)}
+            </strong>
+            <span className="text-[10.5px] text-slate-300 block leading-snug">
+              Voltou R$ {formatBrl(cashHealth.resaleCashReturned)} − Compras R$ {formatBrl(cashHealth.collabSpentTotal)}
+            </span>
+          </div>
+
+          <div className="p-3 bg-slate-950 rounded-2xl border border-amber-500/35 space-y-0.5">
+            <span className="text-[10.5px] font-bold text-amber-300 block">
+              2. (−) Retiradas / Gastos Pessoais
+            </span>
+            <strong className="text-lg font-mono font-black text-amber-300 block">
+              −R$ {formatBrl(cashHealth.sangriasFiadoTotal)}
+            </strong>
+            <span
+              className={`text-[10.5px] font-bold block leading-snug ${
+                cashHealth.profitAfterWithdrawals >= 0 ? "text-emerald-300" : "text-rose-300"
+              }`}
+            >
+              {cashHealth.profitAfterWithdrawals >= 0
+                ? `Sobra do lucro: +R$ ${formatBrl(cashHealth.profitAfterWithdrawals)}`
+                : `Mordeu R$ ${formatBrl(Math.abs(cashHealth.profitAfterWithdrawals))} do capital!`}
+            </span>
+          </div>
+
+          <div className="p-3 bg-slate-950 rounded-2xl border border-rose-500/35 space-y-0.5">
+            <span className="text-[10.5px] font-bold text-rose-300 block">
+              3. (−) Reserva Caderninho (Não é seu)
+            </span>
+            <strong className="text-lg font-mono font-black text-rose-300 block">
+              −R$ {formatBrl(cashHealth.livePendingCaderninhoDebt)}
+            </strong>
+            <span className="text-[10.5px] text-slate-400 block leading-snug">
+              Dinheiro do colaborador · Separe antes
+            </span>
+          </div>
+
+          <div className="p-3 bg-slate-950 rounded-2xl border border-cyan-500/45 space-y-0.5">
+            <span className="text-[10.5px] font-bold text-cyan-300 block">
+              4. (=) Dinheiro Livre na Gaveta
+            </span>
+            <strong
+              className={`text-lg font-mono font-black block ${
+                cashHealth.cashFreeAfterDebt >= 0 ? "text-cyan-300" : "text-rose-400"
+              }`}
+            >
+              R$ {formatBrl(cashHealth.cashFreeAfterDebt)} livres
+            </strong>
+            <span className="text-[10.5px] text-slate-400 block leading-snug">
+              Abriu R$ {formatBrl(cashHealth.openingFloat)}
+              {cashHealth.suprimentosTotal > 0 ? ` + Sup R$ ${formatBrl(cashHealth.suprimentosTotal)}` : ""}
+              {` · Pronto p/ girar`}
+            </span>
+          </div>
+        </div>
+
+        {/* PLANEJADOR: QUANTO VOLTAR PRO CAIXA AMANHÃ VS GASTO DIÁRIO */}
+        {(() => {
+          const targetNextFloat = Math.max(
+            0,
+            roundCurrencyBrl(parseFloat(reinvestGoalDraft.replace(",", ".")) || 0)
+          );
+          const availableForPersonalToday = Number(
+            (cashHealth.cashFreeAfterDebt - targetNextFloat).toFixed(2)
+          );
+          return (
+            <div className="p-3.5 bg-slate-950 rounded-2xl border border-cyan-500/30 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+              <div className="space-y-1">
+                <strong className="text-cyan-300 font-black block">
+                  🔁 Planejar Volta pro Caixa (Para Continuar Comprando Amanhã):
+                </strong>
+                <span className="text-[11px] text-slate-300 block">
+                  Escolha quanto dos seus <strong className="text-white">R$ {formatBrl(cashHealth.cashFreeAfterDebt)}</strong> livres vai voltar para abrir o caixa e gerar mais lucro:
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 bg-slate-900 border border-cyan-500/40 rounded-xl px-2.5 min-h-[38px]">
+                  <span className="font-mono text-slate-400 text-[11px]">R$</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={reinvestGoalDraft}
+                    onChange={(e) => setReinvestGoalDraft(e.target.value)}
+                    className="w-20 bg-transparent font-mono font-black text-white text-xs text-center outline-none"
+                  />
+                </div>
+                {[20, 26, 35, 50].map((val) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setReinvestGoalDraft(val.toFixed(2).replace(".", ","))}
+                    className={`min-h-[34px] px-2.5 rounded-lg font-mono font-bold text-[11px] border cursor-pointer ${
+                      Math.abs(targetNextFloat - val) < 0.01
+                        ? "bg-cyan-400 text-slate-950 border-cyan-300"
+                        : "bg-slate-900 text-slate-300 border-white/10 hover:border-cyan-400/40"
+                    }`}
+                  >
+                    R$ {val}
+                  </button>
+                ))}
+                <div
+                  className={`px-3 py-1.5 rounded-xl font-mono font-black text-[11px] border tabular-nums ${
+                    availableForPersonalToday >= 0
+                      ? "bg-emerald-950/40 text-emerald-300 border-emerald-500/40"
+                      : "bg-rose-950/40 text-rose-300 border-rose-500/40"
+                  }`}
+                >
+                  {availableForPersonalToday >= 0
+                    ? `Sobra p/ você hoje: R$ ${formatBrl(availableForPersonalToday)}`
+                    : `Faltam R$ ${formatBrl(Math.abs(availableForPersonalToday))} p/ completar R$ ${formatBrl(targetNextFloat)}`}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* LISTA RÁPIDA DE SUPRIMENTOS E SANGRIAS/FIADOS LANÇADOS NESTE CICLO */}
+        {cashHealth.cycleAdjustments.length > 0 && (
+          <div className="p-3 bg-slate-950 rounded-2xl border border-white/10 space-y-2 text-xs">
+            <span className="text-[11px] font-black text-slate-300 block">
+              Movimentos Manuais do Caixa Neste Ciclo ({cashHealth.cycleAdjustments.length})
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {cashHealth.cycleAdjustments.map((adj) => (
+                <div
+                  key={adj.id}
+                  className={`px-2.5 py-1.5 rounded-xl border flex items-center gap-2 tabular-nums ${
+                    adj.kind === "suprimento"
+                      ? "bg-emerald-950/35 border-emerald-500/35 text-emerald-200"
+                      : "bg-rose-950/35 border-rose-500/35 text-rose-200"
+                  }`}
+                >
+                  <span className="font-mono font-black">
+                    {adj.kind === "suprimento" ? "+" : "−"}R$ {formatBrl(adj.amount)}
+                  </span>
+                  <span className="text-[11px] text-slate-200">{adj.description}</span>
+                  <span className="text-[10px] text-slate-400">
+                    ({adj.paymentMethod === "pix" ? "Pix" : "Dinheiro"})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveCashAdjustment(adj.id)}
+                    className="p-0.5 text-slate-400 hover:text-white cursor-pointer"
+                    title="Desfazer lançamento"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* GUIA SIMPLES PARA INICIANTES (EXPLICANDO ABERTURA, SUPRIMENTO, SANGRIA E FECHAMENTO) */}
+        <div className="bg-slate-950/85 rounded-2xl border border-cyan-500/25 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowCashGuide((v) => !v)}
+            className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-black text-cyan-200 hover:bg-slate-900/80 cursor-pointer"
+          >
+            <span className="flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-cyan-400 shrink-0" />
+              <span>📖 Guia Simples: Lucro Real, Retiradas Pessoais, Suprimento e Abertura (Toque para ler)</span>
+            </span>
+            {showCashGuide ? (
+              <ChevronUp className="w-4 h-4 text-cyan-400 shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-cyan-400 shrink-0" />
+            )}
+          </button>
+
+          {showCashGuide && (
+            <div className="px-4 pb-4 pt-2 border-t border-white/10 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-200 leading-relaxed">
+              <div className="p-3 bg-slate-900 rounded-xl border border-white/10 space-y-1">
+                <strong className="text-emerald-300 block">1. Lucro REAL vs Dinheiro que Volta</strong>
+                <p className="text-slate-300">
+                  Ex: Abriu com <strong>R$ 26</strong> + deve <strong>R$ 6</strong> no caderninho (= R$ 32 pagos pelo material). Voltou <strong>R$ 47,35</strong> → seu <strong>Lucro Real = R$ 15,35</strong>! Os R$ 26 são só o seu dinheiro de compra voltando.
+                </p>
+              </div>
+              <div className="p-3 bg-slate-900 rounded-xl border border-white/10 space-y-1">
+                <strong className="text-rose-300 block">2. Sangria = Gastos Pessoais (Sai do SEU Lucro)</strong>
+                <p className="text-slate-300">
+                  Gastos diários como <strong>cerveja, cigarro, lanche, fiado pessoal</strong> são <strong>Sangria</strong>. Se tirar R$ 6 dos R$ 15,35 de lucro, ainda sobram <strong>R$ 9,35 de lucro</strong> (+ R$ 26 do caixa = R$ 35,35 na mão).
+                </p>
+              </div>
+              <div className="p-3 bg-slate-900 rounded-xl border border-white/10 space-y-1">
+                <strong className="text-cyan-300 block">3. Voltar R$ 20,00 pro Caixa: é Abertura ou Suprimento?</strong>
+                <p className="text-slate-300">
+                  Ao fechar hoje e separar <strong>R$ 20,00</strong> para comprar amanhã, você coloca R$ 20 na <strong>Abertura do próximo dia</strong>. Já o botão <strong>+ Suprimento</strong> você usa no <strong>meio do dia</strong>, se o troco acabar e você precisar pôr mais dinheiro para pagar alguém!
+                </p>
+              </div>
+              <div className="p-3 bg-slate-900 rounded-xl border border-white/10 space-y-1">
+                <strong className="text-amber-300 block">4. Regra de Ouro para Não Quebrar o Caixa</strong>
+                <p className="text-slate-300">
+                  Nunca gaste mais do que o seu <strong>Lucro Real</strong> em despesas pessoais. Sempre deixe primeiro a reserva do <strong>Caderninho</strong> + o valor que vai voltar pro <strong>Caixa de Compras</strong>!
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* CONFIRMAÇÃO INLINE PARA FECHAR CAIXA & RECOMEÇAR NOVO CICLO */}
+        {showCloseCycleConfirm && (
+          <div className="p-4 bg-slate-950 border-2 border-amber-400/60 rounded-2xl space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h5 className="text-sm font-black text-amber-300 flex items-center gap-1.5">
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Fechar Caixa Deste Ciclo e Recomeçar Limpo</span>
+                </h5>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Salva este fechamento no histórico abaixo e zera apenas a contagem do ciclo atual. Seus relatórios da Semana, Mês e dívidas do Caderninho continuam intactos!
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="text-[11px] font-bold text-cyan-300 block mb-1">
+                  Com quanto vai abrir o próximo ciclo? (R$)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={nextFloatAfterCloseInput}
+                  onChange={(e) => setNextFloatAfterCloseInput(e.target.value)}
+                  className="w-full min-h-[42px] bg-slate-900 border border-cyan-500/40 rounded-xl px-3 font-mono font-black text-white text-sm outline-none"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-slate-300 block mb-1">
+                  Observação do fechamento (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={closureNotesInput}
+                  onChange={(e) => setClosureNotesInput(e.target.value)}
+                  placeholder="Ex: Revenda carrocinha da tarde + pátio limpo"
+                  className="w-full min-h-[42px] bg-slate-900 border border-white/15 rounded-xl px-3 text-xs text-white outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCloseCycleConfirm(false)}
+                className="min-h-[40px] px-4 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs rounded-xl cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmCloseCycle}
+                className="min-h-[42px] px-4 bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 text-slate-950 font-black text-xs uppercase rounded-xl cursor-pointer"
+              >
+                Confirmar Fechamento &amp; Recomeçar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* HISTÓRICO DE CICLOS FECHADOS ANTERIORES */}
+        {showClosedCyclesList && cashCycleClosings.length > 0 && (
+          <div className="p-3.5 bg-slate-950 rounded-2xl border border-white/10 space-y-2.5">
+            <h5 className="text-xs font-black uppercase text-amber-300">
+              Ciclos de Caixa Fechados ({cashCycleClosings.length})
+            </h5>
+            <div className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
+              {cashCycleClosings.map((cl) => (
+                <div
+                  key={cl.id}
+                  className="p-3 bg-slate-900 rounded-xl border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs tabular-nums"
+                >
+                  <div className="space-y-0.5">
+                    <div className="font-black text-white">
+                      Fechado em {cl.closedAtLabel}
+                    </div>
+                    <div className="text-[11px] text-slate-300">
+                      Abriu R$ {formatBrl(cl.openingFloat)}
+                      {(cl.suprimentosTotal || 0) > 0 ? ` · Sup +R$ ${formatBrl(cl.suprimentosTotal || 0)}` : ""}
+                      {` · Voltou R$ ${formatBrl(cl.resaleCashReturned)} · Saiu R$ ${formatBrl(cl.cashPaidOut)}`}
+                      {(cl.sangriasFiadoTotal || 0) > 0 ? ` · Sangria −R$ ${formatBrl(cl.sangriasFiadoTotal || 0)}` : ""}
+                      {` · Reserva Caderninho R$ ${formatBrl(cl.pendingDebtReserved)}`}
+                    </div>
+                    {cl.notes && <div className="text-[10.5px] text-slate-400">Obs: {cl.notes}</div>}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="text-right font-mono">
+                      <span className="block font-black text-emerald-300">
+                        Livre: R$ {formatBrl(cl.cashFreeAfterDebt)}
+                      </span>
+                      <span className={`block text-[11px] font-bold ${cl.realNetProfit >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                        Lucro: {cl.realNetProfit >= 0 ? "+" : ""}R$ {formatBrl(cl.realNetProfit)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onShareReportWhatsApp(buildCycleClosureWhatsAppText(cl))}
+                      className="min-h-[34px] px-2.5 bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-black text-[11px] rounded-lg flex items-center gap-1 cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Whats</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* 6 CARDS PRINCIPAIS (ENTRADAS, GASTOS, REVENDAS, ESTOQUE DO DIA, COLETAS 100%, LUCROS) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
         {/* 1. ENTRADAS ACUMULADAS NO PERÍODO */}
@@ -414,6 +1130,16 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
         </div>
       </div>
 
+      {/* COMPARADOR DE FERROS VELHOS, PREVISÃO ANTES DE REVENDER & DESEMPENHO REAL POR COMPRADOR */}
+      <ScrapBuyersCompareCard
+        materials={otherScrapMaterials}
+        buyers={scrapBuyers}
+        buyerRows={report.buyerRows}
+        periodLabel={report.periodLabel}
+        onSaveBuyers={onSaveScrapBuyers}
+        onOpenBatchSaleForBuyer={(buyerId) => onOpenCarrocinhaBatchSaleModal(buyerId)}
+      />
+
       {/* COMPARATIVO: COMPRAS DE COLABORADORES VS COLETAS PRÓPRIAS (100% LUCRO) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
         <div className="bg-slate-900 border border-white/10 rounded-2xl p-4 space-y-2.5">
@@ -497,7 +1223,7 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
           {report.currentTotalStockKg > 0 && (
             <button
               type="button"
-              onClick={onOpenCarrocinhaBatchSaleModal}
+              onClick={() => onOpenCarrocinhaBatchSaleModal()}
               className="min-h-[42px] px-3.5 py-2 bg-cyan-500/15 hover:bg-cyan-500 hover:text-slate-950 text-cyan-300 font-black text-xs rounded-xl border border-cyan-500/35 cursor-pointer touch-manipulation whitespace-nowrap shrink-0"
             >
               Dar Baixa do Estoque Hoje

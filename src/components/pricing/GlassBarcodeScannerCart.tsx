@@ -78,6 +78,12 @@ import { SmartNumericInput } from "./SmartNumericInput";
 import { PlasticRecyclingGuidePanel } from "./PlasticRecyclingGuidePanel";
 import { RecyclingReportsPanel } from "./RecyclingReportsPanel";
 import { CarrocinhaConfirmedLine, CarrocinhaDailySaleModal } from "./CarrocinhaDailySaleModal";
+import {
+  getDefaultCycleStartIso,
+  RecyclingCashAdjustment,
+  RecyclingCashCycleClosure,
+  ScrapBuyerProfile
+} from "../../utils/scrapReportsHelper";
 import { CollaboratorRecyclingGallery } from "./CollaboratorRecyclingGallery";
 import {
   RecyclingMomentCategory,
@@ -1303,7 +1309,7 @@ export interface PdvSyncedFinancialEvent {
   amount: number;
   description: string;
   paymentMethod: "dinheiro" | "pix" | "cartao_debito" | "cartao_credito";
-  category: "venda" | "despesa" | "outros";
+  category: "venda" | "despesa" | "suprimento" | "sangria" | "troco" | "outros";
   clientName?: string;
   items?: { name: string; price: number; quantity: number; unit?: string }[];
 }
@@ -1671,6 +1677,29 @@ export function GlassBarcodeScannerCart({
     () => (typeof initialScrapDraft.scrapBasketQuickPrice === "string" ? initialScrapDraft.scrapBasketQuickPrice : "")
   );
   const scrapBasketPanelRef = useRef<HTMLDivElement | null>(null);
+
+  // Ferros Velhos compradores (preços diferenciados por material) + Ciclo do Caixa (Abertura / Fechamentos)
+  const [scrapBuyers, setScrapBuyers] = useState<ScrapBuyerProfile[]>(() =>
+    loadPersistedJson<ScrapBuyerProfile[]>("pdv_dw_scrap_buyers_v1", [])
+  );
+  const [cashCycleOpeningFloat, setCashCycleOpeningFloat] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem("pdv_dw_recycling_opening_float_v1"));
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [cashCycleStartedAtIso, setCashCycleStartedAtIso] = useState<string>(() =>
+    loadPersistedString("pdv_dw_recycling_cycle_start_v1", "") || getDefaultCycleStartIso()
+  );
+  const [cashCycleClosings, setCashCycleClosings] = useState<RecyclingCashCycleClosure[]>(() =>
+    loadPersistedJson<RecyclingCashCycleClosure[]>("pdv_dw_recycling_cash_closures_v1", [])
+  );
+  const [cashAdjustments, setCashAdjustments] = useState<RecyclingCashAdjustment[]>(() =>
+    loadPersistedJson<RecyclingCashAdjustment[]>("pdv_dw_recycling_cash_adjustments_v1", [])
+  );
+  const [carrocinhaPreselectedBuyerId, setCarrocinhaPreselectedBuyerId] = useState<string | null>(null);
 
   const [scaleQueueReadings, setScaleQueueReadings] = useState<
     { id: string; grossKg: number; tareKg: number; netKg: number; label: string }[]
@@ -2558,6 +2587,36 @@ export function GlassBarcodeScannerCart({
     } catch {}
   }, [scrapSalesHistory]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem("pdv_dw_scrap_buyers_v1", JSON.stringify(scrapBuyers));
+    } catch {}
+  }, [scrapBuyers]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("pdv_dw_recycling_opening_float_v1", String(cashCycleOpeningFloat));
+    } catch {}
+  }, [cashCycleOpeningFloat]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("pdv_dw_recycling_cycle_start_v1", cashCycleStartedAtIso);
+    } catch {}
+  }, [cashCycleStartedAtIso]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("pdv_dw_recycling_cash_closures_v1", JSON.stringify(cashCycleClosings.slice(0, 60)));
+    } catch {}
+  }, [cashCycleClosings]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("pdv_dw_recycling_cash_adjustments_v1", JSON.stringify(cashAdjustments.slice(0, 100)));
+    } catch {}
+  }, [cashAdjustments]);
+
   // Notifica os demais painéis do PDV (Estoque, Relatórios & BI) sempre que o Pátio/Ferro Velho mudar
   useEffect(() => {
     try {
@@ -2627,7 +2686,12 @@ export function GlassBarcodeScannerCart({
     yardGoalKg,
     sellPricePerTon: activeSellPricePerTon,
     otherScrapMaterials,
-    caderninhoDefaultPayDate
+    caderninhoDefaultPayDate,
+    scrapBuyers,
+    cashCycleClosings: cashCycleClosings.slice(0, 60),
+    cashCycleOpeningFloat,
+    cashCycleStartedAtIso,
+    cashAdjustments: cashAdjustments.slice(0, 100)
   };
 
   const applyCloudPayloadToReactState = (cloudYard: any) => {
@@ -2706,6 +2770,36 @@ export function GlassBarcodeScannerCart({
         setOtherScrapMaterials(mergedScrap);
         try {
           localStorage.setItem("pdv_dw_other_scrap_materials_v1", JSON.stringify(mergedScrap));
+        } catch {}
+      }
+      if (Array.isArray(cloudYard.scrapBuyers)) {
+        setScrapBuyers(cloudYard.scrapBuyers);
+        try {
+          localStorage.setItem("pdv_dw_scrap_buyers_v1", JSON.stringify(cloudYard.scrapBuyers));
+        } catch {}
+      }
+      if (Array.isArray(cloudYard.cashCycleClosings)) {
+        setCashCycleClosings(cloudYard.cashCycleClosings);
+        try {
+          localStorage.setItem("pdv_dw_recycling_cash_closures_v1", JSON.stringify(cloudYard.cashCycleClosings));
+        } catch {}
+      }
+      if (typeof cloudYard.cashCycleOpeningFloat === "number" && cloudYard.cashCycleOpeningFloat >= 0) {
+        setCashCycleOpeningFloat(cloudYard.cashCycleOpeningFloat);
+        try {
+          localStorage.setItem("pdv_dw_recycling_opening_float_v1", String(cloudYard.cashCycleOpeningFloat));
+        } catch {}
+      }
+      if (typeof cloudYard.cashCycleStartedAtIso === "string" && cloudYard.cashCycleStartedAtIso.trim()) {
+        setCashCycleStartedAtIso(cloudYard.cashCycleStartedAtIso);
+        try {
+          localStorage.setItem("pdv_dw_recycling_cycle_start_v1", cloudYard.cashCycleStartedAtIso);
+        } catch {}
+      }
+      if (Array.isArray(cloudYard.cashAdjustments)) {
+        setCashAdjustments(cloudYard.cashAdjustments);
+        try {
+          localStorage.setItem("pdv_dw_recycling_cash_adjustments_v1", JSON.stringify(cloudYard.cashAdjustments));
         } catch {}
       }
       localMutationTsRef.current = cloudTs;
@@ -10941,13 +11035,43 @@ export function GlassBarcodeScannerCart({
                     </div>
 
                     {scaleCombinedWeightKg > 0 && scaleEffectivePricePerKg > 0 && (
-                      <div className="px-3.5 py-2 bg-slate-950 border border-amber-500/35 rounded-xl text-right shrink-0">
+                      <div className="px-3.5 py-2 bg-slate-950 border border-amber-500/35 rounded-xl text-right shrink-0 space-y-1">
                         <span className="text-[10px] font-bold uppercase text-amber-300 block">
                           {isScrapFounderActive ? "Meu Total 100% (Revenda):" : "Total Só Este Item:"}
                         </span>
-                        <strong className="text-lg font-mono font-black text-amber-300">
+                        <strong className="text-lg font-mono font-black text-amber-300 block">
                           R$ {scaleTotalPayable.toFixed(2).replace(".", ",")}
                         </strong>
+                        {!isScrapFounderActive &&
+                          selectedScaleMaterial &&
+                          Math.ceil(scaleTotalPayable) - scaleTotalPayable > 0.009 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const targetCeil = Math.ceil(scaleTotalPayable);
+                                const roundDiff = roundCurrencyBrl(targetCeil - scaleTotalPayable);
+                                handleAddItemToScrapBasket({
+                                  material: selectedScaleMaterial,
+                                  weightKg: scaleCombinedWeightKg,
+                                  units: Math.max(0, parseInt(scaleUnitsInput || "0", 10) || 0),
+                                  pricePerKg: scaleEffectivePricePerKg,
+                                  addToStock: true
+                                });
+                                setScrapBasketBonusInput(roundDiff.toFixed(2).replace(".", ","));
+                                setScrapBasketBonusReason(`Arredondamento p/ R$ ${targetCeil},00`);
+                                setScaleGrossInput("");
+                                setScaleUnitsInput("");
+                                setScaleQueueReadings([]);
+                                setTimeout(() => {
+                                  scrapBasketPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+                                }, 80);
+                              }}
+                              className="min-h-[28px] px-2 py-0.5 bg-emerald-500/20 hover:bg-emerald-500 hover:text-slate-950 text-emerald-300 font-black text-[10px] rounded-lg border border-emerald-500/40 cursor-pointer"
+                              title="Jogar para o recibo já arredondado para facilitar o troco em dinheiro"
+                            >
+                              🪙 Arredondar p/ R$ {Math.ceil(scaleTotalPayable)},00
+                            </button>
+                          )}
                       </div>
                     )}
                   </div>
@@ -11474,9 +11598,34 @@ export function GlassBarcodeScannerCart({
                     {/* Descontos (Dívida / Vale) e Acréscimos (+ Bônus / Extra) */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                       <div className="p-2.5 bg-slate-900 border border-emerald-500/30 rounded-xl space-y-1.5">
-                        <label className="text-[10.5px] font-black uppercase text-emerald-300 block">
-                          ➕ Acréscimo / Crédito (+ R$):
-                        </label>
+                        <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                          <label className="text-[10.5px] font-black uppercase text-emerald-300 block">
+                            ➕ Acréscimo / Crédito (+ R$):
+                          </label>
+                          {(() => {
+                            const baseBeforeBonus = Math.max(
+                              0,
+                              roundCurrencyBrl(scrapBasketStats.subtotal - scrapBasketStats.discount)
+                            );
+                            const nextInt = Math.ceil(baseBeforeBonus);
+                            const diff = roundCurrencyBrl(nextInt - baseBeforeBonus);
+                            if (baseBeforeBonus <= 0 || diff <= 0.009) return null;
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setScrapBasketBonusInput(diff.toFixed(2).replace(".", ","));
+                                  if (!scrapBasketBonusReason.trim()) {
+                                    setScrapBasketBonusReason(`Arredondamento p/ R$ ${nextInt},00`);
+                                  }
+                                }}
+                                className="px-2 py-0.5 bg-emerald-500/20 hover:bg-emerald-500 hover:text-slate-950 text-emerald-300 font-black text-[10px] rounded-lg border border-emerald-500/40 cursor-pointer"
+                              >
+                                🪙 Arredondar p/ R$ {nextInt},00 (+{diff.toFixed(2).replace(".", ",")})
+                              </button>
+                            );
+                          })()}
+                        </div>
                         <div className="flex items-center gap-1.5">
                           <input
                             type="text"
@@ -11490,7 +11639,7 @@ export function GlassBarcodeScannerCart({
                             type="text"
                             value={scrapBasketBonusReason}
                             onChange={(e) => setScrapBasketBonusReason(e.target.value)}
-                            placeholder="Motivo (ex: Bônus / Extra)"
+                            placeholder="Motivo (ex: Arredondamento / Extra)"
                             className="flex-1 min-h-[40px] bg-slate-950 border border-white/10 rounded-lg px-2.5 text-xs text-white outline-none"
                           />
                         </div>
@@ -14278,11 +14427,86 @@ export function GlassBarcodeScannerCart({
           truckShipments={truckShipments}
           catalog={catalog}
           otherScrapMaterials={otherScrapMaterials}
+          collaborators={collaborators}
+          scrapBuyers={scrapBuyers}
+          cashCycleOpeningFloat={cashCycleOpeningFloat}
+          cashCycleStartedAtIso={cashCycleStartedAtIso}
+          cashCycleClosings={cashCycleClosings}
+          cashAdjustments={cashAdjustments}
           sellPricePerKg={sellPricePerKg}
           storeName={loadPrinterConfig().storeName?.trim() || loadCompanyProfile().name?.trim() || "FERRO VELHO DW"}
           storeCnpj={loadPrinterConfig().storeCnpjCpf?.trim() || loadCompanyProfile().cnpjCpf?.trim() || ""}
           isGeneratingFunPrint={isGeneratingFunPrint}
-          onOpenCarrocinhaBatchSaleModal={() => setShowCarrocinhaSaleModal(true)}
+          onSaveScrapBuyers={(nextBuyers) => {
+            markLocalYardMutation();
+            setScrapBuyers(nextBuyers);
+          }}
+          onUpdateOpeningFloat={(nextFloat) => {
+            markLocalYardMutation();
+            setCashCycleOpeningFloat(nextFloat);
+          }}
+          onAddCashAdjustment={({ kind, amount, description, paymentMethod }) => {
+            const nowMs = Date.now();
+            const adjId = `fv_cash_adj_${nowMs}_${Math.random().toString(36).slice(2, 5)}`;
+            const pdvEventId = syncToPdvCash && onSyncFinancialEventToPDV ? `pdv_${adjId}` : undefined;
+            const entry: RecyclingCashAdjustment = {
+              id: adjId,
+              timestamp: new Date(nowMs).toLocaleString("pt-BR"),
+              kind,
+              amount,
+              description,
+              paymentMethod,
+              syncedPdvEventId: pdvEventId
+            };
+            markLocalYardMutation();
+            setCashAdjustments((prev) => [entry, ...prev.slice(0, 99)]);
+            if (pdvEventId && onSyncFinancialEventToPDV) {
+              onSyncFinancialEventToPDV({
+                id: pdvEventId,
+                type: kind === "suprimento" ? "entrada" : "saida",
+                amount,
+                description: `${kind === "suprimento" ? "[SUPRIMENTO FV]" : "[SANGRIA / FIADO FV]"} ${description}`,
+                paymentMethod,
+                category: kind === "suprimento" ? "suprimento" : "sangria",
+                clientName: "Caixa Ferro Velho"
+              });
+            }
+            if (showNotification) {
+              showNotification(
+                kind === "suprimento"
+                  ? `Suprimento de +R$ ${amount.toFixed(2).replace(".", ",")} lançado no caixa! 💵✅`
+                  : `Sangria / Fiado de −R$ ${amount.toFixed(2).replace(".", ",")} descontada do caixa! 🧾✅`,
+                "success"
+              );
+            }
+          }}
+          onRemoveCashAdjustment={(adjId) => {
+            const target = cashAdjustments.find((a) => a.id === adjId);
+            markLocalYardMutation();
+            setCashAdjustments((prev) => prev.filter((a) => a.id !== adjId));
+            if (target?.syncedPdvEventId && onCancelSyncedFinancialEventFromPDV) {
+              onCancelSyncedFinancialEventFromPDV(target.syncedPdvEventId, "Desfeito no Raio-X Reciclagem");
+            }
+            if (showNotification) {
+              showNotification("Lançamento removido do ciclo do caixa!", "info");
+            }
+          }}
+          onCloseCashCycle={(closure, nextOpeningFloat) => {
+            markLocalYardMutation();
+            setCashCycleClosings((prev) => [closure, ...prev.slice(0, 59)]);
+            setCashCycleOpeningFloat(nextOpeningFloat);
+            setCashCycleStartedAtIso(new Date().toISOString());
+            if (showNotification) {
+              showNotification(
+                `Caixa do ciclo fechado! Sobrou R$ ${closure.cashFreeAfterDebt.toFixed(2).replace(".", ",")} livres • Novo ciclo aberto com R$ ${nextOpeningFloat.toFixed(2).replace(".", ",")}. 🔒✅`,
+                "success"
+              );
+            }
+          }}
+          onOpenCarrocinhaBatchSaleModal={(buyerId) => {
+            setCarrocinhaPreselectedBuyerId(buyerId || null);
+            setShowCarrocinhaSaleModal(true);
+          }}
           onOpenSingleScrapSaleModal={(matId) => {
             const mat = otherScrapMaterials.find((m) => m.id === matId);
             if (!mat) return;
@@ -14333,7 +14557,12 @@ export function GlassBarcodeScannerCart({
       <CarrocinhaDailySaleModal
         isOpen={showCarrocinhaSaleModal}
         materials={otherScrapMaterials}
-        onClose={() => setShowCarrocinhaSaleModal(false)}
+        buyers={scrapBuyers}
+        preselectedBuyerId={carrocinhaPreselectedBuyerId}
+        onClose={() => {
+          setShowCarrocinhaSaleModal(false);
+          setCarrocinhaPreselectedBuyerId(null);
+        }}
         onConfirmBatchSale={handleConfirmCarrocinhaBatchSale}
       />
 

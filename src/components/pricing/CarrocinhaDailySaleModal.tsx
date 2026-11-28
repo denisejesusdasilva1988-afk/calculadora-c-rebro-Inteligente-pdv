@@ -8,6 +8,7 @@ import {
   roundWeightKg,
   ScrapUnitType
 } from "../../utils/scrapHardwareHelper";
+import { ScrapBuyerProfile } from "../../utils/scrapReportsHelper";
 
 export interface CarrocinhaMaterialSource {
   id: string;
@@ -38,6 +39,8 @@ export interface CarrocinhaConfirmedLine {
 interface CarrocinhaDailySaleModalProps {
   isOpen: boolean;
   materials: CarrocinhaMaterialSource[];
+  buyers?: ScrapBuyerProfile[];
+  preselectedBuyerId?: string | null;
   onClose: () => void;
   onConfirmBatchSale: (payload: {
     lines: CarrocinhaConfirmedLine[];
@@ -50,24 +53,42 @@ interface CarrocinhaDailySaleModalProps {
 export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> = ({
   isOpen,
   materials,
+  buyers = [],
+  preselectedBuyerId = null,
   onClose,
   onConfirmBatchSale
 }) => {
   const [lines, setLines] = useState<CarrocinhaSaleDraftLine[]>([]);
   const [buyerName, setBuyerName] = useState<string>("");
+  const [selectedBuyerId, setSelectedBuyerId] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<
     "dinheiro" | "pix" | "cartao_debito" | "cartao_credito"
   >("dinheiro");
   const [originType, setOriginType] = useState<"compra" | "coleta_propria">("compra");
   const [extraMatId, setExtraMatId] = useState<string>("");
 
-  const buildAllInStockLines = (): CarrocinhaSaleDraftLine[] => {
+  const activeBuyerObj = useMemo(
+    () => buyers.find((b) => b.id === selectedBuyerId) || null,
+    [buyers, selectedBuyerId]
+  );
+
+  const resolveEffectiveSellPrice = (
+    mat: CarrocinhaMaterialSource,
+    buyerOverride?: ScrapBuyerProfile | null
+  ): number => {
+    const buyer = buyerOverride !== undefined ? buyerOverride : activeBuyerObj;
+    const custom = buyer?.pricesByMaterialId?.[mat.id];
+    if (typeof custom === "number" && custom > 0) return custom;
+    return Math.max(0, Number(mat.sellPricePerKg) || 0);
+  };
+
+  const buildAllInStockLines = (buyerOverride?: ScrapBuyerProfile | null): CarrocinhaSaleDraftLine[] => {
     return materials
       .filter((m) => (Number(m.stockKg) || 0) > 0 || (Number(m.stockUnits) || 0) > 0)
       .map((m) => {
         const kg = roundWeightKg(Number(m.stockKg) || 0);
         const units = Math.max(0, Math.round(Number(m.stockUnits) || 0));
-        const sellP = Math.max(0, Number(m.sellPricePerKg) || 0);
+        const sellP = resolveEffectiveSellPrice(m, buyerOverride);
         const estRev = kg > 0 && sellP > 0 ? roundCurrencyBrl(kg * sellP).toFixed(2) : "";
         return {
           materialId: m.id,
@@ -81,7 +102,13 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
 
   useEffect(() => {
     if (isOpen) {
-      const initial = buildAllInStockLines();
+      const preBuyer = preselectedBuyerId
+        ? buyers.find((b) => b.id === preselectedBuyerId) || null
+        : null;
+      setSelectedBuyerId(preBuyer ? preBuyer.id : null);
+      setBuyerName(preBuyer ? preBuyer.name : "");
+
+      const initial = buildAllInStockLines(preBuyer);
       if (initial.length === 0 && materials.length > 0) {
         const firstMat = materials[0];
         setLines([
@@ -96,12 +123,11 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
       } else {
         setLines(initial);
       }
-      setBuyerName("");
       setOriginType("compra");
       setExtraMatId(materials[0]?.id || "");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen]);
+  }, [isOpen, preselectedBuyerId]);
 
   const materialById = useMemo(
     () => new Map(materials.map((m) => [m.id, m])),
@@ -278,7 +304,7 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
                     const mat = materialById.get(targetId);
                     if (!mat) return;
                     const kg = roundWeightKg(Number(mat.stockKg) || 0);
-                    const sellP = Math.max(0, Number(mat.sellPricePerKg) || 0);
+                    const sellP = resolveEffectiveSellPrice(mat);
                     setLines((prev) => [
                       ...prev,
                       {
@@ -310,7 +336,7 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
             {lines.map((ln) => {
               const mat = materialById.get(ln.materialId);
               if (!mat) return null;
-              const sellP = Math.max(0, Number(mat.sellPricePerKg) || 0);
+              const sellP = resolveEffectiveSellPrice(mat);
               const buyP = Math.max(0, Number(mat.buyPricePerKg) || 0);
               const unit = resolveScrapMaterialUnit(mat);
 
@@ -427,12 +453,54 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
           </div>
         )}
 
-        {/* Comprador + Forma de Recebimento */}
+        {/* Atalho Rápido de Ferros Velhos Cadastrados + Comprador + Forma de Recebimento */}
+        {buyers.length > 0 && (
+          <div className="p-2.5 bg-slate-950 rounded-2xl border border-cyan-500/25 space-y-1.5">
+            <span className="text-[10.5px] font-black uppercase text-cyan-300 block">
+              Escolher Ferro Velho (Aplica os preços diferenciados dele automaticamente):
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {buyers.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedBuyerId(b.id);
+                    setBuyerName(b.name);
+                    setLines((prev) =>
+                      prev.map((item) => {
+                        const mat = materialById.get(item.materialId);
+                        if (!mat || item.manualRevenue) return item;
+                        const p = resolveEffectiveSellPrice(mat, b);
+                        const w = roundWeightKg(parseFloat(item.weightKgStr.replace(",", ".")) || 0);
+                        return {
+                          ...item,
+                          revenueStr: w > 0 && p > 0 ? roundCurrencyBrl(w * p).toFixed(2) : item.revenueStr
+                        };
+                      })
+                    );
+                  }}
+                  className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-black border cursor-pointer transition-colors ${
+                    selectedBuyerId === b.id
+                      ? "bg-cyan-400 text-slate-950 border-cyan-300"
+                      : "bg-slate-900 text-slate-200 border-white/10 hover:border-cyan-400/50"
+                  }`}
+                >
+                  🏭 {b.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <input
             type="text"
             value={buyerName}
-            onChange={(e) => setBuyerName(e.target.value)}
+            onChange={(e) => {
+              setBuyerName(e.target.value);
+              setSelectedBuyerId(null);
+            }}
             placeholder="Destino / Comprador (ex: Carrocinha / Depósito)"
             className="min-h-[44px] bg-slate-950 border border-white/15 rounded-xl px-3 text-xs text-white outline-none"
           />

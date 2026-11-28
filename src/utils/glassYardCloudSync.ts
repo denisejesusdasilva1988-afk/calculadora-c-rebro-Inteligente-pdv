@@ -91,6 +91,20 @@ export function buildLocalGlassYardPayload(explicitTs?: number) {
   const truckShipments = safeParseJson<any[]>("pdv_dw_truck_shipments_v3", []);
   const scrapSalesHistory = safeParseJson<any[]>("pdv_dw_scrap_sales_v1", []);
   const otherScrapMaterials = safeParseJson<any[]>("pdv_dw_other_scrap_materials_v1", []);
+  const scrapBuyers = safeParseJson<any[]>("pdv_dw_scrap_buyers_v1", []);
+  const cashCycleClosings = safeParseJson<any[]>("pdv_dw_recycling_cash_closures_v1", []);
+  const cashAdjustments = safeParseJson<any[]>("pdv_dw_recycling_cash_adjustments_v1", []);
+
+  let cashCycleOpeningFloat = 0;
+  try {
+    const f = Number(localStorage.getItem("pdv_dw_recycling_opening_float_v1"));
+    if (Number.isFinite(f) && f >= 0) cashCycleOpeningFloat = f;
+  } catch {}
+
+  let cashCycleStartedAtIso = "";
+  try {
+    cashCycleStartedAtIso = localStorage.getItem("pdv_dw_recycling_cycle_start_v1") || "";
+  } catch {}
 
   let yardGoalKg = 3000;
   try {
@@ -125,7 +139,12 @@ export function buildLocalGlassYardPayload(explicitTs?: number) {
     yardGoalKg,
     sellPricePerTon,
     otherScrapMaterials: Array.isArray(otherScrapMaterials) ? otherScrapMaterials : [],
-    caderninhoDefaultPayDate
+    caderninhoDefaultPayDate,
+    scrapBuyers: Array.isArray(scrapBuyers) ? scrapBuyers : [],
+    cashCycleClosings: Array.isArray(cashCycleClosings) ? cashCycleClosings.slice(0, 60) : [],
+    cashAdjustments: Array.isArray(cashAdjustments) ? cashAdjustments.slice(0, 120) : [],
+    cashCycleOpeningFloat,
+    cashCycleStartedAtIso
   };
 }
 
@@ -151,6 +170,15 @@ export function hasMeaningfulGlassYardData(payload: any): boolean {
   if (otherScrap.some((m) => (Number(m?.stockKg) || 0) > 0 || (Number(m?.stockUnits) || 0) > 0)) {
     return true;
   }
+
+  const buyers: any[] = Array.isArray(payload.scrapBuyers) ? payload.scrapBuyers : [];
+  if (buyers.length > 0) return true;
+
+  const closings: any[] = Array.isArray(payload.cashCycleClosings) ? payload.cashCycleClosings : [];
+  if (closings.length > 0) return true;
+
+  const adjustments: any[] = Array.isArray(payload.cashAdjustments) ? payload.cashAdjustments : [];
+  if (adjustments.length > 0) return true;
 
   return false;
 }
@@ -203,6 +231,21 @@ export function applyCloudGlassYardToLocal(cloudYard: any): {
     }
     if (Array.isArray(cloudYard?.otherScrapMaterials) && cloudYard.otherScrapMaterials.length > 0) {
       localStorage.setItem("pdv_dw_other_scrap_materials_v1", JSON.stringify(cloudYard.otherScrapMaterials));
+    }
+    if (Array.isArray(cloudYard?.scrapBuyers)) {
+      localStorage.setItem("pdv_dw_scrap_buyers_v1", JSON.stringify(cloudYard.scrapBuyers));
+    }
+    if (Array.isArray(cloudYard?.cashCycleClosings)) {
+      localStorage.setItem("pdv_dw_recycling_cash_closures_v1", JSON.stringify(cloudYard.cashCycleClosings));
+    }
+    if (Array.isArray(cloudYard?.cashAdjustments)) {
+      localStorage.setItem("pdv_dw_recycling_cash_adjustments_v1", JSON.stringify(cloudYard.cashAdjustments));
+    }
+    if (typeof cloudYard?.cashCycleOpeningFloat === "number" && cloudYard.cashCycleOpeningFloat >= 0) {
+      localStorage.setItem("pdv_dw_recycling_opening_float_v1", String(cloudYard.cashCycleOpeningFloat));
+    }
+    if (typeof cloudYard?.cashCycleStartedAtIso === "string" && cloudYard.cashCycleStartedAtIso.trim()) {
+      localStorage.setItem("pdv_dw_recycling_cycle_start_v1", cloudYard.cashCycleStartedAtIso);
     }
     localStorage.setItem("pdv_dw_last_updated_at", String(cloudTs));
   } catch {}
