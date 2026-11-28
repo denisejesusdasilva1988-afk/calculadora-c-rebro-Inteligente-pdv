@@ -1009,6 +1009,36 @@ function mergeScrapMaterialsWithDefaults(
   return [...mergedDefaults, ...customSaved];
 }
 
+function resolveCleanPaymentMethodTag(
+  rawMethodLabel?: string,
+  paymentMethod?: string,
+  cashAmt?: number,
+  pixAmt?: number
+): string {
+  if (((cashAmt || 0) > 0 && (pixAmt || 0) > 0) || paymentMethod === "dinheiro_e_pix") {
+    return "DINHEIRO + PIX";
+  }
+  const cleanRaw = String(rawMethodLabel || "")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu, "")
+    .trim();
+  if (paymentMethod === "pix" || /\bpix\b/i.test(cleanRaw)) {
+    return "PIX";
+  }
+  if (paymentMethod === "dinheiro" || /dinheiro|m[aã]os/i.test(cleanRaw)) {
+    return "DINHEIRO";
+  }
+  if (paymentMethod === "bolsa_familia" || /bolsa/i.test(cleanRaw)) {
+    return "BOLSA FAMÍLIA";
+  }
+  if (paymentMethod === "caminhao_victor" || /usina|tonelada|caminh/i.test(cleanRaw)) {
+    return "CARGA USINA";
+  }
+  if (cleanRaw && !/^na\s*hora$/i.test(cleanRaw)) {
+    return maskBuyerPrivacyText(cleanRaw).toUpperCase();
+  }
+  return "DINHEIRO";
+}
+
 // Construtor de HTML térmico (58mm / 80mm / A4) para Comprovante de Compra no Portão
 function buildGlassPurchaseThermalHtml(ticket: CompletedPurchaseTicket, config: PrinterConfig, yardCurrentKg: number, yardGoalKg: number): string {
   const is58mm = config.printerType === "58mm";
@@ -1023,12 +1053,25 @@ function buildGlassPurchaseThermalHtml(ticket: CompletedPurchaseTicket, config: 
   const prof = loadCompanyProfile();
   const storeTitle = config.storeName?.trim() || prof.name?.trim() || "PÁTIO & RECICLAGEM";
   const storeCnpj = config.storeCnpjCpf?.trim() || prof.cnpjCpf?.trim() || "";
+  const paidNowAmt = ticket.isFounder
+    ? 0
+    : typeof ticket.paidNowAmount === "number"
+    ? roundCurrencyBrl(ticket.paidNowAmount)
+    : ticket.paymentStatus === "pago_na_hora"
+    ? roundCurrencyBrl(ticket.totalPaid || 0)
+    : 0;
+  const totalBuyAmt = ticket.isFounder ? getTicketEffectiveMonetaryValue(ticket) : roundCurrencyBrl(ticket.totalPaid || 0);
+  const remainingAmt = ticket.isFounder ? 0 : Math.max(0, roundCurrencyBrl(totalBuyAmt - paidNowAmt));
+  const isPartial = !ticket.isFounder && paidNowAmt > 0 && remainingAmt > 0;
+  const paidMethodTag = resolveCleanPaymentMethodTag(ticket.paidNowMethodLabel);
   const statusLabel =
     String(ticket.paymentStatus || "").startsWith("coleta_propria")
       ? "COLETA PRÓPRIA (100% EMPRESA)"
+      : isPartial
+      ? `ENTRADA R$ ${paidNowAmt.toFixed(2).replace(".", ",")} (${paidMethodTag}) • FALTA R$ ${remainingAmt.toFixed(2).replace(".", ",")}`
       : ticket.paymentStatus === "pago_na_hora"
-      ? "PAGO NA HORA (PORTÃO / CAIXA)"
-      : "LANÇADO NO CADERNINHO (A ACERTAR)";
+      ? `PAGO EM ${paidMethodTag} (GARANTIA DE PAGAMENTO)`
+      : "CADERNINHO (FALTA PAGAR)";
 
   const rowsHtml = ticket.items
     .map((it) => {
@@ -1090,14 +1133,32 @@ function buildGlassPurchaseThermalHtml(ticket: CompletedPurchaseTicket, config: 
             <div style="font-size:${fontHeaderPx}px;font-weight:900;text-transform:uppercase;">${storeTitle}</div>
             ${storeCnpj ? `<div style="font-size:${fontSmallPx}px;">CNPJ/CPF: ${storeCnpj}</div>` : ""}
             <div style="font-size:${fontSmallPx}px;font-weight:900;margin-top:3px;border:1px solid #000;padding:2px;">
-              ${ticket.isScrapPurchase ? "RECIBO - FERRO VELHO & RECICLAGEM" : "COMPROVANTE DE COMPRA - GARRAFAS / VIDROS"}
+              ${
+                !ticket.isFounder && (ticket.paymentStatus === "pago_na_hora" || isPartial)
+                  ? "COMPROVANTE / GARANTIA DE PAGAMENTO"
+                  : ticket.isScrapPurchase
+                  ? "RECIBO - FERRO VELHO & RECICLAGEM"
+                  : "COMPROVANTE DE COMPRA - GARRAFAS / VIDROS"
+              }
             </div>
           </div>
           <div style="border-top:1px dashed #000;border-bottom:1px dashed #000;padding:4px 0;margin:4px 0;font-size:${fontSmallPx}px;">
             <div>DATA: ${ticket.timestamp}</div>
             <div>TICKET: ${ticket.id.slice(-8).toUpperCase()}</div>
-            <div style="font-weight:900;">PARCEIRO: ${ticket.collectorName.toUpperCase()}</div>
+            <div style="font-weight:900;">COLABORADOR: ${ticket.collectorName.toUpperCase()}</div>
             <div style="font-weight:900;">STATUS: ${ticket.isCancelled ? "CANCELADA / ESTORNADA" : statusLabel}</div>
+            ${
+              !ticket.isFounder && paidNowAmt > 0
+                ? `<div style="font-weight:900;">MEIO PAGTO: ${paidMethodTag} • PAGO: R$ ${paidNowAmt.toFixed(2).replace(".", ",")}</div>`
+                : !ticket.isFounder
+                ? `<div style="font-weight:900;">PAGO NA HORA: R$ 0,00 (NO CADERNINHO)</div>`
+                : ""
+            }
+            ${
+              isPartial && ticket.remainingMethodLabel
+                ? `<div style="font-weight:900;">RESTANTE VIA: ${ticket.remainingMethodLabel.toUpperCase()}</div>`
+                : ""
+            }
             ${(() => {
               if (ticket.isScrapPurchase) {
                 return `<div>MODALIDADE: FERRO VELHO &amp; RECICLAGEM</div>`;
@@ -1196,9 +1257,21 @@ function buildGlassPurchaseThermalHtml(ticket: CompletedPurchaseTicket, config: 
               `;
             })()}
             <div style="display:flex;justify-content:space-between;font-size:${fontHeaderPx}px;font-weight:900;border-top:1px solid #000;border-bottom:1px solid #000;padding:3px 0;margin:4px 0;${ticket.isCancelled ? "text-decoration:line-through;" : ""}">
-              <span>${ticket.isFounder ? "VALOR TOTAL:" : "TOTAL LÍQUIDO:"}</span>
-              <span>R$ ${(ticket.isFounder ? getTicketEffectiveMonetaryValue(ticket) : ticket.totalPaid).toFixed(2).replace(".", ",")}</span>
+              <span>${ticket.isFounder ? "VALOR COLETA PRÓPRIA:" : "TOTAL DA COMPRA:"}</span>
+              <span>R$ ${totalBuyAmt.toFixed(2).replace(".", ",")}</span>
             </div>
+            ${
+              !ticket.isFounder
+                ? `<div style="display:flex;justify-content:space-between;font-size:${fontHeaderPx}px;font-weight:900;padding:2px 0;">
+                    <span>${paidNowAmt > 0 ? `PAGO (${paidMethodTag}):` : "PAGO AGORA:"}</span>
+                    <span>R$ ${paidNowAmt.toFixed(2).replace(".", ",")}</span>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;font-size:${fontBasePx}px;font-weight:900;border-bottom:1px solid #000;padding-bottom:3px;margin-bottom:3px;">
+                    <span>${remainingAmt > 0 ? "FALTA PAGAR:" : "FALTA PAGAR (QUITADO):"}</span>
+                    <span>R$ ${remainingAmt.toFixed(2).replace(".", ",")}</span>
+                  </div>`
+                : ""
+            }
             ${
               ticket.isScrapPurchase
                 ? ""
@@ -1209,7 +1282,13 @@ function buildGlassPurchaseThermalHtml(ticket: CompletedPurchaseTicket, config: 
           </div>
           <div style="text-align:center;margin-top:8px;border-top:1px dashed #000;padding-top:4px;font-size:${fontSmallPx}px;">
             <div style="font-weight:900;">${storeTitle}</div>
-            <div>${ticket.isCancelled ? "DOCUMENTO SEM VALOR FISCAL - ESTORNADO" : "Obrigado pela parceria na reciclagem!"}</div>
+            <div>${
+              ticket.isCancelled
+                ? "DOCUMENTO SEM VALOR FISCAL - ESTORNADO"
+                : !ticket.isFounder && paidNowAmt > 0
+                ? `GARANTIA DE PAGAMENTO • PAGO EM ${paidMethodTag}: R$ ${paidNowAmt.toFixed(2).replace(".", ",")}`
+                : "Obrigado pela parceria na reciclagem!"
+            }</div>
           </div>
           <div style="height:${(config.feedLines || 4) * 9}px;"></div>
         </div>
@@ -5657,17 +5736,23 @@ export function GlassBarcodeScannerCart({
     const agreedPayDate =
       receipt.expectedRemainingDate ||
       (matchedCollab ? getCollaboratorAgreedPaymentDate(matchedCollab) : "");
+    const cleanMethod = resolveCleanPaymentMethodTag(
+      receipt.methodLabel,
+      receipt.paymentMethod,
+      receipt.cashAmountPaid,
+      receipt.pixAmountPaid
+    );
     let msg = `🧾 *${storeTitle}*\n`;
     if (storeCnpj || ownerName) {
       msg += `_${[storeCnpj ? `CNPJ/CPF: ${storeCnpj}` : "", ownerName].filter(Boolean).join(" • ")}_\n`;
     }
     msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-    msg += `🤝 *RECIBO DE PAGAMENTO / ACERTO*\n`;
+    msg += `🛡️ *COMPROVANTE DE PAGAMENTO (GARANTIA)*\n`;
     msg += `👤 *Colaborador:* ${receipt.collaboratorName}\n`;
     msg += `📅 *Data/Hora:* ${receipt.timestamp}\n`;
     msg += `📊 *Saldo Anterior:* R$ ${receipt.previousBalance.toFixed(2).replace(".", ",")}\n`;
-    msg += `💰 *PAGO AGORA:* R$ ${receipt.amountPaid.toFixed(2).replace(".", ",")}\n`;
-    msg += `💳 *Meio de Pagamento:* ${maskBuyerPrivacyText(receipt.methodLabel)}\n`;
+    msg += `💳 *Forma de Pagamento:* ${cleanMethod}\n`;
+    msg += `💰 *VALOR PAGO (${cleanMethod}):* *R$ ${receipt.amountPaid.toFixed(2).replace(".", ",")}*\n`;
     if ((receipt.cashAmountPaid || 0) > 0 && (receipt.pixAmountPaid || 0) > 0) {
       msg += `   • Dinheiro: R$ ${(receipt.cashAmountPaid || 0).toFixed(2).replace(".", ",")} | Pix: R$ ${(receipt.pixAmountPaid || 0).toFixed(2).replace(".", ",")}\n`;
     }
@@ -5682,9 +5767,9 @@ export function GlassBarcodeScannerCart({
         msg += `📆 *Data Prevista:* ${agreedPayDate}\n`;
       }
     } else {
-      msg += `✅ *Situação:* Conta quitada!\n`;
+      msg += `✅ *Situação:* Conta quitada (Garantia de Pagamento)\n`;
     }
-    msg += `\n_Obrigado pela parceria na reciclagem! ${storeTitle} 🌱_`;
+    msg += `\n_Comprovante válido como garantia de pagamento • ${storeTitle} 🌱_`;
 
     const url = `https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`;
     window.open(url, "_blank");
@@ -5816,14 +5901,16 @@ export function GlassBarcodeScannerCart({
       ? 0
       : Math.max(0, roundCurrencyBrl(ticketTotalVal - paidNowAmt));
     const isPartialTicket = !ticket.isFounder && paidNowAmt > 0 && ticketRemainingAmt > 0;
+    const isPaidFullTicket = !ticket.isFounder && !isPartialTicket && (ticket.paymentStatus === "pago_na_hora" || (paidNowAmt > 0 && ticketRemainingAmt === 0));
+    const paidMethodTag = resolveCleanPaymentMethodTag(ticket.paidNowMethodLabel);
     const statusLabel =
       String(ticket.paymentStatus || "").startsWith("coleta_propria")
-        ? "COLETA PRÓPRIA"
+        ? "COLETA PRÓPRIA (EMPRESA)"
         : isPartialTicket
-        ? "ENTRADA + RESTANTE"
-        : ticket.paymentStatus === "pago_na_hora"
-        ? `PAGO (${(ticket.paidNowMethodLabel || "NA HORA").toUpperCase()})`
-        : "CADERNINHO (A RECEBER)";
+        ? `PAGO R$ ${paidNowAmt.toFixed(2).replace(".", ",")} (${paidMethodTag}) • FALTA R$ ${ticketRemainingAmt.toFixed(2).replace(".", ",")}`
+        : isPaidFullTicket
+        ? `PAGO EM ${paidMethodTag}`
+        : "CADERNINHO (FALTA PAGAR)";
 
     const ticketBottlesCount = !ticket.isScrapPurchase
       ? ticket.totalBottles > 0
@@ -5893,26 +5980,47 @@ export function GlassBarcodeScannerCart({
         bold: true
       });
     }
-    summaryLines.push({
-      label: ticket.isFounder
-        ? "TOTAL A RECEBER:"
-        : isPartialTicket
-        ? "TOTAL DA COMPRA:"
-        : ticket.paymentStatus === "pago_na_hora"
-        ? `TOTAL PAGO (${(ticket.paidNowMethodLabel || "NA HORA").toUpperCase()}):`
-        : "TOTAL A PAGAR:",
-      value: `R$ ${receiptTotalValue.toFixed(2).replace(".", ",")}`,
-      big: !isPartialTicket,
-      bold: true,
-      strike: Boolean(ticket.isCancelled)
-    });
 
-    if (isPartialTicket) {
+    if (ticket.isFounder) {
       summaryLines.push({
-        label: `PAGO AGORA (${(ticket.paidNowMethodLabel || "DINHEIRO").toUpperCase()}):`,
+        label: "COLETA PRÓPRIA (100%):",
+        value: `R$ ${receiptTotalValue.toFixed(2).replace(".", ",")}`,
+        big: true,
+        bold: true,
+        strike: Boolean(ticket.isCancelled)
+      });
+    } else if (isPaidFullTicket) {
+      summaryLines.push({
+        label: "TOTAL COMPRA:",
+        value: `R$ ${receiptTotalValue.toFixed(2).replace(".", ",")}`,
+        bold: true,
+        strike: Boolean(ticket.isCancelled)
+      });
+      summaryLines.push({
+        label: `PAGO (${paidMethodTag}):`,
         value: `R$ ${paidNowAmt.toFixed(2).replace(".", ",")}`,
         big: true,
+        bold: true,
+        strike: Boolean(ticket.isCancelled)
+      });
+      summaryLines.push({
+        label: "FALTA PAGAR:",
+        value: "R$ 0,00 (QUITADO)",
         bold: true
+      });
+    } else if (isPartialTicket) {
+      summaryLines.push({
+        label: "TOTAL COMPRA:",
+        value: `R$ ${receiptTotalValue.toFixed(2).replace(".", ",")}`,
+        bold: true,
+        strike: Boolean(ticket.isCancelled)
+      });
+      summaryLines.push({
+        label: `PAGO (${paidMethodTag}):`,
+        value: `R$ ${paidNowAmt.toFixed(2).replace(".", ",")}`,
+        big: true,
+        bold: true,
+        strike: Boolean(ticket.isCancelled)
       });
       summaryLines.push({
         label: "FALTA PAGAR:",
@@ -5920,13 +6028,33 @@ export function GlassBarcodeScannerCart({
         big: true,
         bold: true
       });
+    } else {
+      summaryLines.push({
+        label: "TOTAL A PAGAR:",
+        value: `R$ ${receiptTotalValue.toFixed(2).replace(".", ",")}`,
+        big: true,
+        bold: true,
+        strike: Boolean(ticket.isCancelled)
+      });
+      summaryLines.push({
+        label: "PAGO NA HORA:",
+        value: "R$ 0,00 (CADERNINHO)",
+        bold: true
+      });
     }
 
     const snap = getTicketCollabSnapshot(ticket);
-    if (!ticket.isFounder && ticket.paymentStatus === "pendente_caderninho" && snap && snap.balancePending > 0) {
-      if (!isPartialTicket || snap.balancePending > ticketRemainingAmt + 0.01) {
+    if (!ticket.isFounder && snap) {
+      if (snap.totalPaid > paidNowAmt + 0.01) {
         summaryLines.push({
-          label: "ACUM. A RECEBER:",
+          label: "TOTAL JÁ PAGO (PASTA):",
+          value: `R$ ${snap.totalPaid.toFixed(2).replace(".", ",")}`,
+          bold: true
+        });
+      }
+      if (snap.balancePending > 0 && (!isPartialTicket || snap.balancePending > ticketRemainingAmt + 0.01)) {
+        summaryLines.push({
+          label: "SALDO CADERNINHO:",
           value: `R$ ${snap.balancePending.toFixed(2).replace(".", ",")}`,
           bold: true
         });
@@ -5937,24 +6065,46 @@ export function GlassBarcodeScannerCart({
     if (ticket.isFounder) {
       extraMeta.push("MODALIDADE: COLETA PRÓPRIA");
     } else if (isPartialTicket) {
-      extraMeta.push(`PAGO AGORA: ${(ticket.paidNowMethodLabel || "DINHEIRO").toUpperCase()}`);
+      extraMeta.push(`FORMA PAGTO: ${paidMethodTag}`);
+      extraMeta.push(`PAGO AGORA: R$ ${paidNowAmt.toFixed(2).replace(".", ",")} (${paidMethodTag})`);
       if (ticket.remainingMethodLabel) {
         extraMeta.push(`RESTANTE VIA: ${ticket.remainingMethodLabel.toUpperCase()}`);
       }
       if (resolvedPayDate) {
         extraMeta.push(`DATA PREVISTA: ${resolvedPayDate.toUpperCase()}`);
       }
-    } else if (ticket.paymentStatus === "pago_na_hora") {
-      extraMeta.push(`PAGTO: PAGO NA HORA (${(ticket.paidNowMethodLabel || "DINHEIRO").toUpperCase()})`);
+      extraMeta.push("GARANTIA: ENTRADA PAGA E CONFERIDA");
+    } else if (isPaidFullTicket) {
+      extraMeta.push(`FORMA PAGTO: ${paidMethodTag}`);
+      extraMeta.push(`VALOR PAGO: R$ ${paidNowAmt.toFixed(2).replace(".", ",")} (${paidMethodTag})`);
+      extraMeta.push("GARANTIA: PAGO INTEGRALMENTE");
     } else {
-      extraMeta.push("PAGTO: CADERNINHO (A RECEBER)");
+      extraMeta.push("PAGTO: CADERNINHO (FALTA PAGAR)");
+      extraMeta.push("PAGO AGORA: R$ 0,00");
       if (resolvedPayDate) {
         extraMeta.push(`PREVISÃO: ${resolvedPayDate.toUpperCase()}`);
       }
     }
 
+    const footerNoteText = ticket.isFounder
+      ? "Coleta própria salva na pasta!"
+      : isPaidFullTicket
+      ? `GARANTIA DE PAGAMENTO: PAGO R$ ${paidNowAmt.toFixed(2).replace(".", ",")} EM ${paidMethodTag}`
+      : isPartialTicket
+      ? `GARANTIA: PAGO R$ ${paidNowAmt.toFixed(2).replace(".", ",")} (${paidMethodTag}) • FALTA R$ ${ticketRemainingAmt.toFixed(2).replace(".", ",")}${resolvedPayDate ? ` • PREV: ${resolvedPayDate}` : ""}`
+      : resolvedPayDate
+      ? `CADERNINHO (FALTA PAGAR) • PREVISÃO: ${resolvedPayDate}`
+      : "Pasta do colaborador atualizada com sucesso!";
+
     return {
-      title: ticket.isScrapPurchase ? "FERRO VELHO / RECICLAGEM" : "VIDROS E RECICLAGEM",
+      title:
+        !ticket.isFounder && (isPaidFullTicket || isPartialTicket)
+          ? ticket.isScrapPurchase
+            ? "COMPROVANTE DE PAGAMENTO"
+            : "COMPROVANTE DE PAGAMENTO (VIDROS)"
+          : ticket.isScrapPurchase
+          ? "FERRO VELHO / RECICLAGEM"
+          : "VIDROS E RECICLAGEM",
       storeName: cfg.storeName?.trim() || prof.name?.trim() || "FERRO VELHO DW",
       storeCnpj: "",
       dateStr: compactDateStr,
@@ -5968,12 +6118,11 @@ export function GlassBarcodeScannerCart({
       lines,
       summaryLines,
       compactCleanMode: true,
-      singleViaBanner: "VIA ÚNICA",
-      footerNote: resolvedPayDate
-        ? `PREVISÃO PAGTO: ${resolvedPayDate}`
-        : ticket.isFounder
-        ? "Coleta própria salva na pasta!"
-        : "Pasta do colaborador atualizada com sucesso!",
+      singleViaBanner:
+        !ticket.isFounder && (isPaidFullTicket || isPartialTicket)
+          ? "GARANTIA DE PAGAMENTO"
+          : "VIA ÚNICA",
+      footerNote: footerNoteText,
       copies
     };
   };
@@ -6038,18 +6187,32 @@ export function GlassBarcodeScannerCart({
     const cfg = loadPrinterConfig();
     const prof = loadCompanyProfile();
     const matched = collaborators.find((c) => c.id === receipt.collaboratorId);
-    const cleanMethodLabel = maskBuyerPrivacyText(receipt.methodLabel);
+    const methodShort = resolveCleanPaymentMethodTag(
+      receipt.methodLabel,
+      receipt.paymentMethod,
+      receipt.cashAmountPaid,
+      receipt.pixAmountPaid
+    );
     const agreedPayDate =
       receipt.expectedRemainingDate ||
       (matched && !matched.isFounder ? getCollaboratorAgreedPaymentDate(matched) : "");
     const compactDateStr = String(receipt.timestamp || "").replace(/:\d{2}$/, "");
-    const extraMeta: string[] = [`MEIO PAGTO: ${cleanMethodLabel.toUpperCase()}`];
+    const extraMeta: string[] = [
+      `FORMA PAGTO: ${methodShort}`,
+      `VALOR PAGO: R$ ${receipt.amountPaid.toFixed(2).replace(".", ",")} (${methodShort})`
+    ];
+    if ((receipt.cashAmountPaid || 0) > 0 && (receipt.pixAmountPaid || 0) > 0) {
+      extraMeta.push(
+        `DINHEIRO R$ ${(receipt.cashAmountPaid || 0).toFixed(2).replace(".", ",")} | PIX R$ ${(receipt.pixAmountPaid || 0).toFixed(2).replace(".", ",")}`
+      );
+    }
     if (receipt.remainingBalance > 0 && receipt.remainingMethodLabel) {
       extraMeta.push(`RESTANTE VIA: ${receipt.remainingMethodLabel.toUpperCase()}`);
     }
     if (agreedPayDate && receipt.remainingBalance > 0) {
       extraMeta.push(`DATA PREVISTA: ${agreedPayDate.toUpperCase()}`);
     }
+    extraMeta.push("GARANTIA: PAGAMENTO CONFERIDO");
     if (receipt.notes) extraMeta.push(`OBS: ${maskBuyerPrivacyText(receipt.notes)}`);
 
     const summaryLines: ThermalCanvasReceiptPayload["summaryLines"] = [
@@ -6059,7 +6222,7 @@ export function GlassBarcodeScannerCart({
         bold: true
       },
       {
-        label: "PAGO AGORA:",
+        label: `PAGO (${methodShort}):`,
         value: `R$ ${receipt.amountPaid.toFixed(2).replace(".", ",")}`,
         big: true,
         bold: true
@@ -6078,14 +6241,17 @@ export function GlassBarcodeScannerCart({
       });
     }
     summaryLines.push({
-      label: receipt.remainingBalance > 0 ? "FALTA PAGAR:" : "RESTA PAGAR (QUITADO):",
+      label: receipt.remainingBalance > 0 ? "FALTA PAGAR:" : "FALTA PAGAR (QUITADO):",
       value: `R$ ${receipt.remainingBalance.toFixed(2).replace(".", ",")}`,
       big: true,
       bold: true
     });
 
+    const paidAmtStr = receipt.amountPaid.toFixed(2).replace(".", ",");
+    const remAmtStr = receipt.remainingBalance.toFixed(2).replace(".", ",");
+
     return {
-      title: "RECIBO DE ACERTO",
+      title: "COMPROVANTE DE PAGAMENTO",
       storeName: cfg.storeName?.trim() || prof.name?.trim() || "FERRO VELHO DW",
       storeCnpj: "",
       dateStr: compactDateStr,
@@ -6093,8 +6259,8 @@ export function GlassBarcodeScannerCart({
       collaboratorName: receipt.collaboratorName,
       statusLabel:
         receipt.remainingBalance > 0
-          ? `PAGO R$ ${receipt.amountPaid.toFixed(2).replace(".", ",")} • FALTA R$ ${receipt.remainingBalance.toFixed(2).replace(".", ",")}`
-          : `QUITADO (${cleanMethodLabel.toUpperCase()})`,
+          ? `PAGO R$ ${paidAmtStr} (${methodShort}) • FALTA R$ ${remAmtStr}`
+          : `QUITADO EM ${methodShort} (R$ ${paidAmtStr})`,
       extraMeta,
       lines: [],
       summaryLines,
@@ -6102,9 +6268,9 @@ export function GlassBarcodeScannerCart({
       hideItemHeader: true,
       footerNote:
         receipt.remainingBalance > 0
-          ? `FALTA R$ ${receipt.remainingBalance.toFixed(2).replace(".", ",")} (${(receipt.remainingMethodLabel || "Pix ou Dinheiro").toUpperCase()})${agreedPayDate ? ` • PREV: ${agreedPayDate}` : ""}`
-          : "Conta quitada! Pasta atualizada.",
-      singleViaBanner: "VIA ÚNICA",
+          ? `GARANTIA: PAGO R$ ${paidAmtStr} (${methodShort}) • FALTA R$ ${remAmtStr} (${(receipt.remainingMethodLabel || "PIX OU DINHEIRO").toUpperCase()})${agreedPayDate ? ` • PREV: ${agreedPayDate}` : ""}`
+          : `GARANTIA DE PAGAMENTO: QUITADO EM ${methodShort} (R$ ${paidAmtStr})`,
+      singleViaBanner: "GARANTIA DE PAGAMENTO",
       copies
     };
   };
@@ -6198,6 +6364,7 @@ export function GlassBarcodeScannerCart({
       0
     );
 
+    const activeFolderPayments = folder.payments.filter((p) => !p.isCancelled);
     const lines: ThermalCanvasReceiptPayload["lines"] = [
       ...filteredActiveTickets.slice(0, 18).map((tk) => {
         const val = getTicketEffectiveMonetaryValue(tk);
@@ -6210,25 +6377,29 @@ export function GlassBarcodeScannerCart({
         if (tkSp.litersTotal > 0) {
           tkQtyParts.push(`${formatWeightKgDetailed(tkSp.litersTotal)} L óleo`);
         }
+        const tkPaidNow = getTicketPaidNowAmount(tk);
+        const tkRem = tk.isFounder ? 0 : Math.max(0, roundCurrencyBrl((tk.totalPaid || 0) - tkPaidNow));
+        const tkMethodTag = resolveCleanPaymentMethodTag(tk.paidNowMethodLabel);
+        const tkPayDetail = String(tk.paymentStatus || "").startsWith("coleta_propria")
+          ? "Coleta Própria"
+          : tkPaidNow > 0 && tkRem > 0
+          ? `Pago R$ ${tkPaidNow.toFixed(2).replace(".", ",")} (${tkMethodTag}) • Falta R$ ${tkRem.toFixed(2).replace(".", ",")}`
+          : tk.paymentStatus === "pago_na_hora" || (tkPaidNow > 0 && tkRem === 0)
+          ? `Pago (${tkMethodTag})`
+          : "Caderninho (Falta Pagar)";
         return {
           left: `${sectorTag} ${tk.timestamp.split(",")[0] || tk.timestamp} • ${tk.items.map((i) => i.name).join(" + ")}`,
           right: tk.isFounder
             ? `Própria (R$ ${val.toFixed(2).replace(".", ",")})`
             : `R$ ${val.toFixed(2).replace(".", ",")}`,
-          detail: `${tkQtyParts.join(" + ")} • ${
-            tk.paymentStatus === "pago_na_hora"
-              ? "Pago na hora"
-              : String(tk.paymentStatus || "").startsWith("coleta_propria")
-              ? "Coleta Própria"
-              : "Caderninho"
-          }`,
+          detail: `${tkQtyParts.join(" + ")} • ${tkPayDetail}`,
           bold: true
         };
       }),
-      ...folder.payments.slice(0, 10).map((pay) => ({
+      ...activeFolderPayments.slice(0, 10).map((pay) => ({
         left: `ACERTO (${pay.timestamp.split(",")[0] || pay.timestamp})`,
         right: `-R$ ${pay.amountPaid.toFixed(2).replace(".", ",")}`,
-        detail: `Pago via ${maskBuyerPrivacyText(pay.methodLabel)}`,
+        detail: `Pago em ${resolveCleanPaymentMethodTag(pay.methodLabel, pay.paymentMethod, pay.cashAmountPaid, pay.pixAmountPaid)}`,
         bold: true
       }))
     ];
@@ -6285,7 +6456,7 @@ export function GlassBarcodeScannerCart({
     }
 
     const folderExtraMeta = [
-      `COMPRAS DO SETOR: ${filteredActiveTickets.length} | ACERTOS: ${folder.payments.length}`,
+      `COMPRAS DO SETOR: ${filteredActiveTickets.length} | ACERTOS: ${activeFolderPayments.length}`,
       `PESO DO SETOR: ${formatWeightKgDetailed(filteredSplit.kg)} kg`
     ];
     if (filteredSplit.liters > 0) {
@@ -6531,10 +6702,12 @@ export function GlassBarcodeScannerCart({
         .map((i) => `${i.name} (${formatQuantityDetailed(i.totalWeightKg, resolveScrapMaterialUnit(i))})`)
         .join(", ")} = R$ ${val.toFixed(2)}\n`;
     });
-    if (folder.payments.length > 0) {
+    const activeFolderPayments = folder.payments.filter((p) => !p.isCancelled);
+    if (activeFolderPayments.length > 0) {
       msg += `\n🤝 *ACERTOS / PAGAMENTOS FEITOS:*\n`;
-      folder.payments.slice(0, 8).forEach((p) => {
-        msg += `• ${p.timestamp.split(",")[0]} — R$ ${p.amountPaid.toFixed(2)} (${maskBuyerPrivacyText(p.methodLabel)})\n`;
+      activeFolderPayments.slice(0, 8).forEach((p) => {
+        const cleanPayMethod = resolveCleanPaymentMethodTag(p.methodLabel, p.paymentMethod, p.cashAmountPaid, p.pixAmountPaid);
+        msg += `• ${p.timestamp.split(",")[0]} — R$ ${p.amountPaid.toFixed(2)} (${cleanPayMethod})\n`;
       });
     }
     msg += `━━━━━━━━━━━━━━━━━━━━\n`;
@@ -7143,16 +7316,26 @@ export function GlassBarcodeScannerCart({
     const prof = loadCompanyProfile();
     const storeTitle = cfg.storeName?.trim() || prof.name?.trim() || "PÁTIO & RECICLAGEM";
     const storeCnpj = cfg.storeCnpjCpf?.trim() || prof.cnpjCpf?.trim() || "";
+    const waPaidNow = getTicketPaidNowAmount(ticket);
+    const waTotalVal = ticket.isFounder ? getTicketEffectiveMonetaryValue(ticket) : roundCurrencyBrl(ticket.totalPaid || 0);
+    const waRemaining = ticket.isFounder ? 0 : Math.max(0, roundCurrencyBrl(waTotalVal - waPaidNow));
+    const waIsPartial = !ticket.isFounder && waPaidNow > 0 && waRemaining > 0;
+    const waIsPaidFull = !ticket.isFounder && !waIsPartial && (ticket.paymentStatus === "pago_na_hora" || (waPaidNow > 0 && waRemaining === 0));
+    const waPaidMethodTag = resolveCleanPaymentMethodTag(ticket.paidNowMethodLabel);
     const statusLabel = ticket.isCancelled
       ? "🚫 COMPRA CANCELADA / ESTORNADA"
       : String(ticket.paymentStatus || "").startsWith("coleta_propria")
       ? "👑 Coleta Própria (100% Empresa)"
-      : ticket.paymentStatus === "pago_na_hora"
-      ? "💵 Pago na Hora no Portão"
-      : "📓 Lançado no Caderninho do Colaborador";
+      : waIsPartial
+      ? `💸 Entrada R$ ${waPaidNow.toFixed(2).replace(".", ",")} (${waPaidMethodTag}) • Falta R$ ${waRemaining.toFixed(2).replace(".", ",")}`
+      : waIsPaidFull
+      ? `🛡️ Pago na Hora em ${waPaidMethodTag} (Garantia de Pagamento)`
+      : "📓 Caderninho (Falta Pagar)";
 
     let msg = `🧾 *${storeTitle}*\n`;
-    msg += storeCnpj ? `_CNPJ/CPF: ${storeCnpj} • Compra no Portão_\n` : `_Recibo de Compra no Portão_\n`;
+    msg += storeCnpj
+      ? `_CNPJ/CPF: ${storeCnpj} • ${!ticket.isFounder && (waIsPaidFull || waIsPartial) ? "Comprovante / Garantia de Pagamento" : "Compra no Portão"}_\n`
+      : `_${!ticket.isFounder && (waIsPaidFull || waIsPartial) ? "Comprovante / Garantia de Pagamento" : "Recibo de Compra no Portão"}_\n`;
     msg += `━━━━━━━━━━━━━━━━━━━━\n`;
     if (ticket.isCancelled) {
       msg += `🚫 *COMPRA CANCELADA / ESTORNADA*\n`;
@@ -7162,7 +7345,7 @@ export function GlassBarcodeScannerCart({
     }
     const resolvedPayDate = resolveTicketAgreedPaymentDate(ticket);
     const math = getGlassTicketMathSummary(ticket, activeSellPricePerTon);
-    msg += `👤 *Parceiro:* ${ticket.collectorName}\n`;
+    msg += `👤 *Colaborador:* ${ticket.collectorName}\n`;
     msg += `📅 *Data:* ${ticket.timestamp}\n`;
     msg += `📌 *Status:* ${statusLabel}\n`;
     if (resolvedPayDate) {
@@ -7209,17 +7392,21 @@ export function GlassBarcodeScannerCart({
       if (!ticket.isScrapPurchase) {
         msg += `🏭 *Valor Bruto Usina (100%):* R$ ${math.plantGrossValue.toFixed(2).replace(".", ",")}\n`;
       }
-    }
-    const waPaidNow = getTicketPaidNowAmount(ticket);
-    const waTotalVal = ticket.isFounder ? getTicketEffectiveMonetaryValue(ticket) : roundCurrencyBrl(ticket.totalPaid || 0);
-    const waRemaining = ticket.isFounder ? 0 : Math.max(0, roundCurrencyBrl(waTotalVal - waPaidNow));
-    const waIsPartial = !ticket.isFounder && waPaidNow > 0 && waRemaining > 0;
-    msg += `💰 *${ticket.isFounder ? "VALOR TOTAL DA COLETA" : "TOTAL LÍQUIDO"}:* R$ ${waTotalVal.toFixed(2).replace(".", ",")}\n`;
-    if (waIsPartial) {
-      msg += `💵 *Pago Agora (${ticket.paidNowMethodLabel || "Dinheiro"}):* R$ ${waPaidNow.toFixed(2).replace(".", ",")}\n`;
-      msg += `📌 *FALTA PAGAR:* R$ ${waRemaining.toFixed(2).replace(".", ",")}${ticket.remainingMethodLabel ? ` (${ticket.remainingMethodLabel})` : ""}\n`;
-    } else if (!ticket.isFounder && ticket.paymentStatus === "pago_na_hora" && ticket.paidNowMethodLabel) {
-      msg += `💳 *Meio de Pagamento:* ${ticket.paidNowMethodLabel}\n`;
+      msg += `💰 *VALOR COLETA PRÓPRIA:* R$ ${waTotalVal.toFixed(2).replace(".", ",")}\n`;
+    } else {
+      msg += `💰 *TOTAL DA COMPRA:* R$ ${waTotalVal.toFixed(2).replace(".", ",")}\n`;
+      if (waIsPartial) {
+        msg += `💳 *Forma de Pagto:* ${waPaidMethodTag}\n`;
+        msg += `✅ *PAGO AGORA (${waPaidMethodTag}):* *R$ ${waPaidNow.toFixed(2).replace(".", ",")}*\n`;
+        msg += `📌 *FALTA PAGAR:* *R$ ${waRemaining.toFixed(2).replace(".", ",")}*${ticket.remainingMethodLabel ? ` (${ticket.remainingMethodLabel})` : ""}\n`;
+      } else if (waIsPaidFull) {
+        msg += `💳 *Forma de Pagto:* ${waPaidMethodTag}\n`;
+        msg += `✅ *PAGO (${waPaidMethodTag}):* *R$ ${waPaidNow.toFixed(2).replace(".", ",")}*\n`;
+        msg += `🛡️ *FALTA PAGAR:* R$ 0,00 (Quitado — Garantia de Pagamento)\n`;
+      } else {
+        msg += `✅ *PAGO AGORA:* R$ 0,00\n`;
+        msg += `📌 *FALTA PAGAR (CADERNINHO):* *R$ ${waTotalVal.toFixed(2).replace(".", ",")}*\n`;
+      }
     }
     const snap = getTicketCollabSnapshot(ticket);
     if (snap) {
@@ -7232,7 +7419,7 @@ export function GlassBarcodeScannerCart({
       if (snap.isFounder) {
         msg += `👑 *Economia Acumulada:* R$ ${snap.totalEarned.toFixed(2).replace(".", ",")}\n`;
       } else {
-        msg += `📓 *Caderninho:* Comprado R$ ${snap.totalEarned.toFixed(2).replace(".", ",")} | Pago R$ ${snap.totalPaid.toFixed(2).replace(".", ",")} | Saldo R$ ${snap.balancePending.toFixed(2).replace(".", ",")}\n`;
+        msg += `📓 *Pasta:* Comprado R$ ${snap.totalEarned.toFixed(2).replace(".", ",")} | Já Pago R$ ${snap.totalPaid.toFixed(2).replace(".", ",")} | Falta Pagar R$ ${snap.balancePending.toFixed(2).replace(".", ",")}\n`;
       }
     }
     if (!ticket.isScrapPurchase) {
@@ -16187,17 +16374,45 @@ export function GlassBarcodeScannerCart({
               <div className="text-center border-2 border-slate-950 p-1.5">
                 <div className="font-black text-xs uppercase">VIA ÚNICA</div>
                 <div className="font-black text-base uppercase">{displayStoreName}</div>
-                <div className="font-black text-xs uppercase">
-                  {lastPurchaseReceipt.isScrapPurchase ? "FERRO VELHO / RECICLAGEM" : "VIDROS E RECICLAGEM"}
-                </div>
+                {(() => {
+                  const pPaid = getTicketPaidNowAmount(lastPurchaseReceipt);
+                  const pRem = lastPurchaseReceipt.isFounder
+                    ? 0
+                    : Math.max(0, roundCurrencyBrl((lastPurchaseReceipt.totalPaid || 0) - pPaid));
+                  const isPartial = !lastPurchaseReceipt.isFounder && pPaid > 0 && pRem > 0;
+                  const isPaidFull =
+                    !lastPurchaseReceipt.isFounder &&
+                    !isPartial &&
+                    (lastPurchaseReceipt.paymentStatus === "pago_na_hora" || (pPaid > 0 && pRem === 0));
+                  const pMethodTag = resolveCleanPaymentMethodTag(lastPurchaseReceipt.paidNowMethodLabel);
+                  return (
+                    <>
+                      <div className="font-black text-xs uppercase">
+                        {!lastPurchaseReceipt.isFounder && (isPaidFull || isPartial)
+                          ? "COMPROVANTE / GARANTIA DE PAGAMENTO"
+                          : lastPurchaseReceipt.isScrapPurchase
+                          ? "FERRO VELHO / RECICLAGEM"
+                          : "VIDROS E RECICLAGEM"}
+                      </div>
+                      <div className="hidden" data-method={pMethodTag} />
+                    </>
+                  );
+                })()}
               </div>
               <div className="text-xs space-y-0.5 border-b border-dashed border-slate-400 pb-2 font-bold">
                 <div>DATA: {String(lastPurchaseReceipt.timestamp || "").replace(/:\d{2}$/, "")}</div>
                 <div>NOME: {lastPurchaseReceipt.collectorName}</div>
                 {(() => {
                   const pPaid = getTicketPaidNowAmount(lastPurchaseReceipt);
-                  const pRem = Math.max(0, roundCurrencyBrl((lastPurchaseReceipt.totalPaid || 0) - pPaid));
+                  const pRem = lastPurchaseReceipt.isFounder
+                    ? 0
+                    : Math.max(0, roundCurrencyBrl((lastPurchaseReceipt.totalPaid || 0) - pPaid));
                   const isPartial = !lastPurchaseReceipt.isFounder && pPaid > 0 && pRem > 0;
+                  const isPaidFull =
+                    !lastPurchaseReceipt.isFounder &&
+                    !isPartial &&
+                    (lastPurchaseReceipt.paymentStatus === "pago_na_hora" || (pPaid > 0 && pRem === 0));
+                  const pMethodTag = resolveCleanPaymentMethodTag(lastPurchaseReceipt.paidNowMethodLabel);
                   return (
                     <>
                       <div>
@@ -16205,18 +16420,18 @@ export function GlassBarcodeScannerCart({
                         {String(lastPurchaseReceipt.paymentStatus || "").startsWith("coleta_propria")
                           ? "COLETA PRÓPRIA"
                           : isPartial
-                          ? `ENTRADA + RESTANTE`
-                          : lastPurchaseReceipt.paymentStatus === "pago_na_hora"
-                          ? `PAGO NA HORA (${(lastPurchaseReceipt.paidNowMethodLabel || "DINHEIRO").toUpperCase()})`
-                          : "CADERNINHO (A RECEBER)"}
+                          ? `ENTRADA + RESTANTE (${pMethodTag})`
+                          : isPaidFull
+                          ? `PAGO EM ${pMethodTag}`
+                          : "CADERNINHO (FALTA PAGAR)"}
                       </div>
-                      {isPartial && (
-                        <>
-                          <div>PAGO AGORA: {(lastPurchaseReceipt.paidNowMethodLabel || "DINHEIRO").toUpperCase()}</div>
-                          {lastPurchaseReceipt.remainingMethodLabel && (
-                            <div>RESTANTE VIA: {lastPurchaseReceipt.remainingMethodLabel.toUpperCase()}</div>
-                          )}
-                        </>
+                      {(isPaidFull || isPartial) && (
+                        <div className="px-2 py-1 border border-slate-950 bg-emerald-100 text-slate-950 font-black text-[11px] rounded">
+                          GARANTIA: PAGO R$ {pPaid.toFixed(2).replace(".", ",")} EM {pMethodTag}
+                        </div>
+                      )}
+                      {isPartial && lastPurchaseReceipt.remainingMethodLabel && (
+                        <div>RESTANTE VIA: {lastPurchaseReceipt.remainingMethodLabel.toUpperCase()}</div>
                       )}
                       {!lastPurchaseReceipt.isFounder && lastPurchaseReceipt.paymentStatus === "pendente_caderninho" && (
                         <div className="mt-1 px-2 py-1 border border-slate-950 bg-amber-100 text-slate-950 font-black text-[11px] rounded">
@@ -16309,19 +16524,24 @@ export function GlassBarcodeScannerCart({
                 )}
                 {(() => {
                   const pPaid = getTicketPaidNowAmount(lastPurchaseReceipt);
-                  const pRem = Math.max(0, roundCurrencyBrl((lastPurchaseReceipt.totalPaid || 0) - pPaid));
+                  const pRem = lastPurchaseReceipt.isFounder
+                    ? 0
+                    : Math.max(0, roundCurrencyBrl((lastPurchaseReceipt.totalPaid || 0) - pPaid));
                   const isPartial = !lastPurchaseReceipt.isFounder && pPaid > 0 && pRem > 0;
+                  const isPaidFull =
+                    !lastPurchaseReceipt.isFounder &&
+                    !isPartial &&
+                    (lastPurchaseReceipt.paymentStatus === "pago_na_hora" || (pPaid > 0 && pRem === 0));
+                  const pMethodTag = resolveCleanPaymentMethodTag(lastPurchaseReceipt.paidNowMethodLabel);
                   const snap = getTicketCollabSnapshot(lastPurchaseReceipt);
                   return (
                     <>
                       <div className="flex justify-between font-black text-base border-y-2 border-slate-950 py-1 my-1">
                         <span>
                           {lastPurchaseReceipt.isFounder
-                            ? "TOTAL A RECEBER:"
-                            : isPartial
-                            ? "TOTAL DA COMPRA:"
-                            : lastPurchaseReceipt.paymentStatus === "pago_na_hora"
-                            ? `TOTAL PAGO (${(lastPurchaseReceipt.paidNowMethodLabel || "NA HORA").toUpperCase()}):`
+                            ? "COLETA PRÓPRIA (100%):"
+                            : isPaidFull || isPartial
+                            ? "TOTAL COMPRA:"
                             : "TOTAL A PAGAR:"}
                         </span>
                         <span>
@@ -16334,25 +16554,36 @@ export function GlassBarcodeScannerCart({
                             .replace(".", ",")}
                         </span>
                       </div>
-                      {isPartial && (
+                      {(isPaidFull || isPartial) && (
                         <div className="space-y-0.5 border-b border-slate-950 pb-1">
                           <div className="flex justify-between font-black text-sm text-emerald-800">
-                            <span>PAGO AGORA ({(lastPurchaseReceipt.paidNowMethodLabel || "DINHEIRO").toUpperCase()}):</span>
+                            <span>PAGO ({pMethodTag}):</span>
                             <span>R$ {pPaid.toFixed(2).replace(".", ",")}</span>
                           </div>
-                          <div className="flex justify-between font-black text-sm text-rose-800">
+                          <div className={`flex justify-between font-black text-sm ${pRem > 0 ? "text-rose-800" : "text-slate-950"}`}>
                             <span>FALTA PAGAR:</span>
-                            <span>R$ {pRem.toFixed(2).replace(".", ",")}</span>
+                            <span>R$ {pRem.toFixed(2).replace(".", ",")}{pRem === 0 ? " (QUITADO)" : ""}</span>
                           </div>
+                        </div>
+                      )}
+                      {!lastPurchaseReceipt.isFounder && !isPaidFull && !isPartial && (
+                        <div className="flex justify-between font-black text-xs pt-0.5">
+                          <span>PAGO NA HORA:</span>
+                          <span>R$ 0,00 (CADERNINHO)</span>
+                        </div>
+                      )}
+                      {snap && !snap.isFounder && snap.totalPaid > pPaid + 0.01 && (
+                        <div className="flex justify-between font-black text-xs pt-0.5">
+                          <span>TOTAL JÁ PAGO (PASTA):</span>
+                          <span>R$ {snap.totalPaid.toFixed(2).replace(".", ",")}</span>
                         </div>
                       )}
                       {snap &&
                         !snap.isFounder &&
-                        lastPurchaseReceipt.paymentStatus === "pendente_caderninho" &&
                         snap.balancePending > 0 &&
                         (!isPartial || snap.balancePending > pRem + 0.01) && (
                           <div className="flex justify-between font-black text-xs pt-0.5">
-                            <span>ACUM. A RECEBER:</span>
+                            <span>SALDO CADERNINHO:</span>
                             <span>R$ {snap.balancePending.toFixed(2).replace(".", ",")}</span>
                           </div>
                         )}
@@ -16364,7 +16595,7 @@ export function GlassBarcodeScannerCart({
                   <div className="font-normal">
                     {lastPurchaseReceipt.isFounder
                       ? "Coleta própria salva na pasta!"
-                      : "Pasta do colaborador atualizada com sucesso!"}
+                      : "Comprovante salvo na pasta do colaborador!"}
                   </div>
                 </div>
               </div>

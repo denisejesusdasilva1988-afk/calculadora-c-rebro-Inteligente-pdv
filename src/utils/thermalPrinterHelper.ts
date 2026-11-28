@@ -1134,7 +1134,7 @@ export function buildThermalDocumentHtmlFromPayload(
       </div>
       ${renderCopy("2ª VIA - RECICLADOR (CONFERÊNCIA)")}
     `
-      : renderCopy("VIA ÚNICA - CONTROLE RECICLAGEM");
+      : renderCopy(payload.singleViaBanner || (isCompact ? "VIA ÚNICA" : "VIA ÚNICA - CONTROLE RECICLAGEM"));
 
   return `
     <!DOCTYPE html>
