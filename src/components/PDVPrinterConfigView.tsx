@@ -34,7 +34,9 @@ import {
   buildThermalReceiptHtml, 
   executeThermalPrint,
   isBluetoothPrintSupported,
-  printViaBluetoothEscPos,
+  pairBluetoothPrinterDevice,
+  getSavedBluetoothPrinterName,
+  printPayloadViaBluetooth,
   buildPdvTransactionThermalPayload,
   generateMiniPrint57mmPngBlob,
   downloadReceiptPngDirect,
@@ -71,6 +73,7 @@ export function PDVPrinterConfigView({
     jpgBlob: Blob;
     pngBlob: Blob;
   } | null>(null);
+  const [savedBtName, setSavedBtName] = useState<string | null>(() => getSavedBluetoothPrinterName());
 
   useEffect(() => {
     setLocalConfig(initialConfig);
@@ -215,13 +218,39 @@ export function PDVPrinterConfigView({
     }
   };
 
+  const handleFindAddFunPrintBt = async () => {
+    setIsPrintingBt(true);
+    setBtStatusMsg("Procurando Fun Print / Bluetooth...");
+    try {
+      const res = await pairBluetoothPrinterDevice((msg) => setBtStatusMsg(msg));
+      setSavedBtName(res.name);
+      const next = localConfig.miniPrintPocketMode ? localConfig : buildMiniPrintPocketConfig(localConfig);
+      setLocalConfig(next);
+      savePrinterConfig(next);
+      onSaveConfig(next);
+      showNotification(
+        `Impressora "${res.name}" encontrada e adicionada! Agora você pode imprimir direto ou via Foto Galeria. 📶✅`,
+        "success"
+      );
+    } catch (err: any) {
+      showNotification(
+        err?.message || "Não foi possível achar a impressora Bluetooth. Ligue a Fun Print ou use 🐱 Enviar Imagem.",
+        "warning"
+      );
+    } finally {
+      setIsPrintingBt(false);
+      setBtStatusMsg("");
+    }
+  };
+
   const handlePrintBluetoothTest = async () => {
     setIsPrintingBt(true);
     setBtStatusMsg("Iniciando...");
     try {
-      await printViaBluetoothEscPos(undefined, localConfig, (msg) => {
+      await printPayloadViaBluetooth(buildPrinterTestPayload(), localConfig, (msg) => {
         setBtStatusMsg(msg);
       });
+      setSavedBtName(getSavedBluetoothPrinterName());
       showNotification("Cupom de teste enviado para a impressora Bluetooth! 📶🖨️", "success");
     } catch (err: any) {
       showNotification(err.message || "Erro na conexão Bluetooth.", "error");
@@ -391,14 +420,37 @@ export function PDVPrinterConfigView({
                   </button>
                   <button
                     type="button"
+                    onClick={handleFindAddFunPrintBt}
+                    disabled={isPrintingBt}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl font-black text-xs uppercase bg-indigo-500 hover:bg-indigo-400 text-white shadow-md cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                  >
+                    <Bluetooth className="w-4 h-4" />
+                    <span>{isPrintingBt ? (btStatusMsg || "Buscando...") : "📶 Achar / Adicionar Fun Print"}</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleShareFunPrintTest}
                     disabled={isGeneratingPngTest}
                     className="min-h-[44px] px-3.5 py-2 rounded-xl font-black text-xs uppercase bg-pink-500 hover:bg-pink-400 text-white shadow-md cursor-pointer disabled:opacity-50"
                   >
                     🐱 Testar no Fun Print
                   </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadPngTest}
+                    disabled={isGeneratingPngTest}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl font-black text-xs uppercase bg-cyan-400 hover:bg-cyan-300 text-slate-950 shadow-md cursor-pointer disabled:opacity-50"
+                  >
+                    🖼️ Foto Teste (Galeria)
+                  </button>
                 </div>
               </div>
+              {savedBtName && (
+                <div className="pt-2 border-t border-white/10 text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>Impressora Bluetooth adicionada: <strong>{savedBtName}</strong></span>
+                </div>
+              )}
             </div>
 
             {/* Paper Roll Width Selection */}

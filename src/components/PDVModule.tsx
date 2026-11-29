@@ -149,6 +149,7 @@ import {
   executeThermalPrint,
   isBluetoothPrintSupported,
   printViaBluetoothEscPos,
+  printPayloadViaBluetooth,
   buildPdvTransactionThermalPayload,
   ThermalCanvasReceiptPayload,
   generateMiniPrint57mmPngBlob,
@@ -8785,6 +8786,24 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
     }
   };
 
+  const handlePrintBalanceBluetooth = async () => {
+    setIsGeneratingBalanceImg(true);
+    try {
+      const payload = buildPdvBalanceThermalPayload();
+      await printPayloadViaBluetooth(payload, printerConfig, (msg) => {
+        showNotification(msg, "info");
+      });
+      showNotification("Balanço impresso direto via Bluetooth! 📶🖨️", "success");
+    } catch (err: any) {
+      showNotification(
+        err?.message || "Não foi possível conectar no Bluetooth. Use 🐱 Fun Print (Balanço) ou 🖼️ Foto Galeria (.JPG).",
+        "warning"
+      );
+    } finally {
+      setIsGeneratingBalanceImg(false);
+    }
+  };
+
   // --- Share WhatsApp formatted profit summary text ---
   const handleShareDailyProfitWhatsApp = () => {
     const stats = getDailyProfitStats();
@@ -12881,6 +12900,17 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                 >
                   <ImageIcon className="w-3.5 h-3.5" />
                   <span>🖼️ Foto Galeria (.JPG)</span>
+                </button>
+
+                <button 
+                  type="button"
+                  id="btn-print-balance-bluetooth"
+                  onClick={handlePrintBalanceBluetooth}
+                  disabled={isGeneratingBalanceImg}
+                  className="px-3.5 py-1.5 bg-indigo-500 hover:bg-indigo-400 text-white font-black text-[9px] uppercase tracking-wider rounded-xl transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  title="Achar impressora Fun Print / Bluetooth e imprimir o Balanço direto"
+                >
+                  <span>📶 Achar Fun Print (Bluetooth)</span>
                 </button>
 
                 <button 

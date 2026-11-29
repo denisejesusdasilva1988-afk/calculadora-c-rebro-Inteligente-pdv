@@ -603,6 +603,84 @@ export function isBluetoothPrintSupported(): boolean {
   return typeof navigator !== "undefined" && "bluetooth" in navigator;
 }
 
+const BT_SAVED_PRINTER_KEY = "pdv_saved_bt_printer_name";
+
+const ALL_PRINTER_GATT_SERVICES = [
+  "0000ae30-0000-1000-8000-00805f9b34fb", // Fun Print / Cat Printer (MX06/MX09/GB01/GB02/GT01)
+  "0000ae3a-0000-1000-8000-00805f9b34fb",
+  "0000af30-0000-1000-8000-00805f9b34fb",
+  "0000ffe0-0000-1000-8000-00805f9b34fb", // Generic BLE ESC/POS
+  "000018f0-0000-1000-8000-00805f9b34fb", // Thermal Printer BLE
+  "e7810a71-73ae-499d-8c15-faa9aef0c3f2", // ESC/POS BLE standard
+  "49535343-fe7d-4ae5-8fa9-9fafd205e455", // ISSC / MPT-II / XPrinter BLE
+  "0000fff0-0000-1000-8000-00805f9b34fb",
+  "0000ff00-0000-1000-8000-00805f9b34fb"
+];
+
+export function getSavedBluetoothPrinterName(): string | null {
+  try {
+    return localStorage.getItem(BT_SAVED_PRINTER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveBluetoothPrinterName(name?: string | null) {
+  try {
+    if (name && name.trim()) {
+      localStorage.setItem(BT_SAVED_PRINTER_KEY, name.trim());
+    }
+  } catch {}
+}
+
+async function requestAnyBluetoothPrinterDevice() {
+  const nav = navigator as any;
+  // acceptAllDevices: true ensures Fun Print (MX06/MX09/GB01/GB02/Cat) AND ESC/POS printers always show up in Android Chrome
+  return await nav.bluetooth.requestDevice({
+    acceptAllDevices: true,
+    optionalServices: ALL_PRINTER_GATT_SERVICES
+  });
+}
+
+export async function pairBluetoothPrinterDevice(
+  onStatus?: (msg: string) => void
+): Promise<{ name: string; kind: "cat_funprint" | "escpos" | "unknown" }> {
+  if (!isBluetoothPrintSupported()) {
+    throw new Error(
+      "Bluetooth direto só funciona no Google Chrome para Android ou PC. Se estiver no app instalado ou iPhone, use os botões 🐱 Fun Print (Enviar Foto) ou 🖼️ Foto Galeria (.JPG)."
+    );
+  }
+  if (onStatus) onStatus("Abrindo lista de impressoras Bluetooth próximas (ligue a Fun Print antes)...");
+  const device = await requestAnyBluetoothPrinterDevice();
+  if (!device || !device.gatt) {
+    throw new Error("Nenhuma impressora Bluetooth foi selecionada.");
+  }
+  const devName = device.name || "Impressora Bluetooth";
+  saveBluetoothPrinterName(devName);
+  if (onStatus) onStatus(`Conectando em ${devName}...`);
+  const server = await device.gatt.connect();
+  const services = await server.getPrimaryServices().catch(() => []);
+  let kind: "cat_funprint" | "escpos" | "unknown" = "unknown";
+  for (const svc of services) {
+    const uuid = String(svc.uuid || "").toLowerCase();
+    if (uuid.includes("ae30") || uuid.includes("ae3a") || uuid.includes("af30")) {
+      kind = "cat_funprint";
+      break;
+    }
+    const chars = await svc.getCharacteristics().catch(() => []);
+    if (chars.some((ch: any) => ch.properties.write || ch.properties.writeWithoutResponse)) {
+      kind = "escpos";
+    }
+  }
+  setTimeout(() => {
+    try {
+      device.gatt.disconnect();
+    } catch {}
+  }, 400);
+  if (onStatus) onStatus(`Impressora "${devName}" adicionada com sucesso!`);
+  return { name: devName, kind };
+}
+
 /**
  * Sends raw ESC/POS commands directly to a Bluetooth thermal printer
  */
@@ -612,60 +690,78 @@ export async function printViaBluetoothEscPos(
   onStatus?: (msg: string) => void
 ): Promise<boolean> {
   if (!isBluetoothPrintSupported()) {
-    throw new Error("Seu navegador não suporta conexão Bluetooth direta (Web Bluetooth). Use o botão de Impressão Padrão.");
+    throw new Error("Seu navegador não suporta conexão Bluetooth direta (Web Bluetooth). Use o botão 🐱 Fun Print ou Impressão Padrão.");
   }
 
   try {
     if (onStatus) onStatus("Buscando impressoras térmicas Bluetooth...");
 
-    const nav = navigator as any;
-    // Standard ESC/POS printer Bluetooth GATT services: 0xFFE0, 0x18F0, 0x49535343-...
-    const device = await nav.bluetooth.requestDevice({
-      filters: [
-        { services: ["0000ffe0-0000-1000-8000-00805f9b34fb"] },
-        { services: ["e7810a71-73ae-499d-8c15-faa9aef0c3f2"] }
-      ],
-      optionalServices: [
-        "0000ffe0-0000-1000-8000-00805f9b34fb",
-        "000018f0-0000-1000-8000-00805f9b34fb",
-        "e7810a71-73ae-499d-8c15-faa9aef0c3f2"
-      ],
-      acceptAllDevices: false
-    }).catch(async () => {
-      // Fallback: accept all devices if filtered request fails
-      return await nav.bluetooth.requestDevice({
-        acceptAllDevices: true,
-        optionalServices: [
-          "0000ffe0-0000-1000-8000-00805f9b34fb",
-          "000018f0-0000-1000-8000-00805f9b34fb",
-          "e7810a71-73ae-499d-8c15-faa9aef0c3f2"
-        ]
-      });
-    });
+    const device = await requestAnyBluetoothPrinterDevice();
 
     if (!device || !device.gatt) {
       throw new Error("Nenhum dispositivo Bluetooth selecionado.");
     }
 
+    saveBluetoothPrinterName(device.name || "Impressora Bluetooth");
     if (onStatus) onStatus(`Conectando a ${device.name || "Impressora"}...`);
     const server = await device.gatt.connect();
 
     // Find printable characteristic
     let printChar: any = null;
+    let isCatPrinter = false;
     const services = await server.getPrimaryServices().catch(() => []);
     for (const service of services) {
+      const svcUuid = String(service.uuid || "").toLowerCase();
       const chars = await service.getCharacteristics().catch(() => []);
       for (const ch of chars) {
-        if (ch.properties.write || ch.properties.writeWithoutResponse) {
+        const chUuid = String(ch.uuid || "").toLowerCase();
+        if (svcUuid.includes("ae30") || chUuid.includes("ae01")) {
           printChar = ch;
+          isCatPrinter = true;
           break;
         }
+        if (!printChar && (ch.properties.write || ch.properties.writeWithoutResponse)) {
+          printChar = ch;
+        }
       }
-      if (printChar) break;
+      if (isCatPrinter) break;
+    }
+
+    if (isCatPrinter && printChar) {
+      const targetTx: PDVTransaction = tx || {
+        id: "TESTE_" + Math.floor(100000 + Math.random() * 900000),
+        type: "entrada",
+        category: "venda",
+        description: "TESTE MINI IMPRESSORA 57MM",
+        amount: 38.5,
+        paymentMethod: "dinheiro",
+        date: new Date().toLocaleDateString("pt-BR") + " " + new Date().toLocaleTimeString("pt-BR"),
+        timestamp: Date.now(),
+        clientName: "CLIENTE TESTE",
+        amountPaid: 50.0,
+        changeAmount: 11.5,
+        items: [
+          { name: "PAO FRANCES", price: 1.2, quantity: 5, unit: "un" },
+          { name: "REFRIGERANTE LATA", price: 5.5, quantity: 2, unit: "un" }
+        ]
+      };
+      const payload = buildPdvTransactionThermalPayload(
+        targetTx,
+        config.storeName,
+        config.storeCnpjCpf,
+        config.printTwoCopies ? 2 : 1
+      );
+      await sendCatPrinterBitmapOverGatt(printChar, payload, onStatus);
+      setTimeout(() => {
+        try {
+          device.gatt.disconnect();
+        } catch (_) {}
+      }, 900);
+      return true;
     }
 
     if (!printChar) {
-      throw new Error("Não foi possível encontrar o canal de escrita ESC/POS na impressora Bluetooth.");
+      throw new Error("Não foi possível encontrar o canal de escrita na impressora Bluetooth.");
     }
 
     if (onStatus) onStatus("Formatando cupom ESC/POS...");
@@ -1169,10 +1265,9 @@ export function buildThermalDocumentHtmlFromPayload(
   `;
 }
 
-export async function generateMiniPrint57mmPngBlob(
-  payload: ThermalCanvasReceiptPayload,
-  mimeType: "image/png" | "image/jpeg" = "image/png"
-): Promise<Blob> {
+export async function buildMiniPrint57mmCanvas(
+  payload: ThermalCanvasReceiptPayload
+): Promise<HTMLCanvasElement> {
   // 576px width matches high-contrast 57mm thermal roll (~2x 288 or 1.5x 384 dots for razor sharp Fun Print rasterizing)
   const W = 576;
   const PAD = 22;
@@ -1599,6 +1694,14 @@ export async function generateMiniPrint57mmPngBlob(
     cmd(fCtx);
   }
 
+  return finalCanvas;
+}
+
+export async function generateMiniPrint57mmPngBlob(
+  payload: ThermalCanvasReceiptPayload,
+  mimeType: "image/png" | "image/jpeg" = "image/png"
+): Promise<Blob> {
+  const finalCanvas = await buildMiniPrint57mmCanvas(payload);
   return await new Promise<Blob>((resolve, reject) => {
     finalCanvas.toBlob(
       (blob) => {
@@ -1609,6 +1712,203 @@ export async function generateMiniPrint57mmPngBlob(
       mimeType === "image/jpeg" ? 0.96 : undefined
     );
   });
+}
+
+// --- Cat Printer / Fun Print (MX06 / MX09 / GB01 / GB02 / GT01) Direct BLE Raster Helper ---
+const CAT_CRC8_TABLE = [
+  0x00,0x07,0x0e,0x09,0x1c,0x1b,0x12,0x15,0x38,0x3f,0x36,0x31,0x24,0x23,0x2a,0x2d,
+  0x70,0x77,0x7e,0x79,0x6c,0x6b,0x62,0x65,0x48,0x4f,0x46,0x41,0x54,0x53,0x5a,0x5d,
+  0xe0,0xe7,0xee,0xe9,0xfc,0xfb,0xf2,0xf5,0xd8,0xdf,0xd6,0xd1,0xc4,0xc3,0xca,0xcd,
+  0x90,0x97,0x9e,0x99,0x8c,0x8b,0x82,0x85,0xa8,0xaf,0xa6,0xa1,0xb4,0xb3,0xba,0xbd,
+  0xc7,0xc0,0xc9,0xce,0xdb,0xdc,0xd5,0xd2,0xff,0xf8,0xf1,0xf6,0xe3,0xe4,0xed,0xea,
+  0xb7,0xb0,0xb9,0xbe,0xab,0xac,0xa5,0xa2,0x8f,0x88,0x81,0x86,0x93,0x94,0x9d,0x9a,
+  0x27,0x20,0x29,0x2e,0x3b,0x3c,0x35,0x32,0x1f,0x18,0x11,0x16,0x03,0x04,0x0d,0x0a,
+  0x57,0x50,0x59,0x5e,0x4b,0x4c,0x45,0x42,0x6f,0x68,0x61,0x66,0x73,0x74,0x7d,0x7a,
+  0x89,0x8e,0x87,0x80,0x95,0x92,0x9b,0x9c,0xb1,0xb6,0xbf,0xb8,0xad,0xaa,0xa3,0xa4,
+  0xf9,0xfe,0xf7,0xf0,0xe5,0xe2,0xeb,0xec,0xc1,0xc6,0xcf,0xc8,0xdd,0xda,0xd3,0xd4,
+  0x69,0x6e,0x67,0x60,0x75,0x72,0x7b,0x7c,0x51,0x56,0x5f,0x58,0x4d,0x4a,0x43,0x44,
+  0x19,0x1e,0x17,0x10,0x05,0x02,0x0b,0x0c,0x21,0x26,0x2f,0x28,0x3d,0x3a,0x33,0x34,
+  0x4e,0x49,0x40,0x47,0x52,0x55,0x5c,0x5b,0x76,0x71,0x78,0x7f,0x6a,0x6d,0x64,0x63,
+  0x3e,0x39,0x30,0x37,0x22,0x25,0x2c,0x2b,0x06,0x01,0x08,0x0f,0x1a,0x1d,0x14,0x13,
+  0xae,0xa9,0xa0,0xa7,0xb2,0xb5,0xbc,0xbb,0x96,0x91,0x98,0x9f,0x8a,0x8d,0x84,0x83,
+  0xde,0xd9,0xd0,0xd7,0xc2,0xc5,0xcc,0xcb,0xe6,0xe1,0xe8,0xef,0xfa,0xfd,0xf4,0xf3
+];
+
+function catPacket(cmd: number, data: number[]): Uint8Array {
+  let crc = 0;
+  for (const b of data) {
+    crc = CAT_CRC8_TABLE[(crc ^ (b & 0xff)) & 0xff];
+  }
+  const lenLo = data.length & 0xff;
+  const lenHi = (data.length >> 8) & 0xff;
+  return new Uint8Array([0x51, 0x78, cmd & 0xff, 0x00, lenLo, lenHi, ...data, crc, 0xff]);
+}
+
+async function writeBleBytes(char: any, bytes: Uint8Array, chunkDelayMs = 14) {
+  const CHUNK = 100;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const slice = bytes.slice(i, i + CHUNK);
+    if (char.properties?.writeWithoutResponse) {
+      await char.writeValueWithoutResponse(slice);
+    } else {
+      await char.writeValue(slice);
+    }
+    if (chunkDelayMs > 0) {
+      await new Promise((r) => setTimeout(r, chunkDelayMs));
+    }
+  }
+}
+
+async function sendCatPrinterBitmapOverGatt(
+  printChar: any,
+  payload: ThermalCanvasReceiptPayload,
+  onStatus?: (msg: string) => void
+) {
+  if (onStatus) onStatus("Preparando imagem 384px para Fun Print...");
+  const fullCanvas = await buildMiniPrint57mmCanvas(payload);
+  const CAT_W = 384;
+  const CAT_H = Math.max(120, Math.round((fullCanvas.height * CAT_W) / fullCanvas.width));
+  const scaled = document.createElement("canvas");
+  scaled.width = CAT_W;
+  scaled.height = CAT_H;
+  const sCtx = scaled.getContext("2d");
+  if (!sCtx) throw new Error("Canvas indisponível para Fun Print.");
+  sCtx.fillStyle = "#FFFFFF";
+  sCtx.fillRect(0, 0, CAT_W, CAT_H);
+  sCtx.drawImage(fullCanvas, 0, 0, CAT_W, CAT_H);
+
+  const imgData = sCtx.getImageData(0, 0, CAT_W, CAT_H).data;
+
+  // Cat Printer init: SetQuality (0xA4), SetEnergy (0xAF), Speed (0xBD), DrawingMode image (0xBE)
+  await writeBleBytes(printChar, catPacket(0xa4, [0x33]), 20);
+  await writeBleBytes(printChar, catPacket(0xaf, [0xff, 0x7f]), 20);
+  await writeBleBytes(printChar, catPacket(0xbd, [0x19]), 20);
+  await writeBleBytes(printChar, catPacket(0xbe, [0x00]), 20);
+
+  if (onStatus) onStatus("Imprimindo direto na Fun Print Bluetooth...");
+  const bytesPerRow = CAT_W / 8; // 48 bytes
+  let batchChunks: Uint8Array[] = [];
+  for (let y = 0; y < CAT_H; y++) {
+    const rowBytes: number[] = new Array(bytesPerRow).fill(0);
+    for (let x = 0; x < CAT_W; x++) {
+      const idx = (y * CAT_W + x) * 4;
+      const lum = (imgData[idx] + imgData[idx + 1] + imgData[idx + 2]) / 3;
+      if (lum < 175) {
+        // LSB-first per byte for standard Cat Printer 0xA2 raster
+        rowBytes[x >> 3] |= 1 << (x & 7);
+      }
+    }
+    batchChunks.push(catPacket(0xa2, rowBytes));
+    if (batchChunks.length >= 6 || y === CAT_H - 1) {
+      const merged = new Uint8Array(batchChunks.reduce((acc, c) => acc + c.length, 0));
+      let pos = 0;
+      for (const c of batchChunks) {
+        merged.set(c, pos);
+        pos += c.length;
+      }
+      await writeBleBytes(printChar, merged, 12);
+      batchChunks = [];
+    }
+  }
+
+  // Feed paper at end (~80 steps)
+  await writeBleBytes(printChar, catPacket(0xa1, [0x50, 0x00]), 25);
+  await writeBleBytes(printChar, catPacket(0xa1, [0x30, 0x00]), 25);
+  if (onStatus) onStatus("Impressão enviada para a Fun Print! 🐱✅");
+}
+
+export async function printPayloadViaBluetooth(
+  payload: ThermalCanvasReceiptPayload,
+  config: PrinterConfig,
+  onStatus?: (msg: string) => void
+): Promise<boolean> {
+  if (!isBluetoothPrintSupported()) {
+    throw new Error(
+      "Seu navegador não suporta Bluetooth direto. Use os botões 🐱 Fun Print (Enviar Foto) ou 🖼️ Foto Galeria (.JPG)."
+    );
+  }
+  if (onStatus) onStatus("Escolha sua impressora Fun Print / Bluetooth na lista...");
+  const device = await requestAnyBluetoothPrinterDevice();
+  if (!device || !device.gatt) {
+    throw new Error("Nenhuma impressora selecionada.");
+  }
+  saveBluetoothPrinterName(device.name || "Impressora Bluetooth");
+  if (onStatus) onStatus(`Conectando em ${device.name || "Impressora"}...`);
+  const server = await device.gatt.connect();
+
+  let printChar: any = null;
+  let isCatPrinter = false;
+  const services = await server.getPrimaryServices().catch(() => []);
+  for (const service of services) {
+    const svcUuid = String(service.uuid || "").toLowerCase();
+    const chars = await service.getCharacteristics().catch(() => []);
+    for (const ch of chars) {
+      const chUuid = String(ch.uuid || "").toLowerCase();
+      if (svcUuid.includes("ae30") || svcUuid.includes("ae3a") || svcUuid.includes("af30") || chUuid.includes("ae01")) {
+        printChar = ch;
+        isCatPrinter = true;
+        break;
+      }
+      if (!printChar && (ch.properties.write || ch.properties.writeWithoutResponse)) {
+        printChar = ch;
+      }
+    }
+    if (isCatPrinter) break;
+  }
+
+  if (!printChar) {
+    throw new Error("Impressora conectada, mas sem canal de impressão compatível. Use 🖼️ Foto Galeria (.JPG) + App Fun Print.");
+  }
+
+  if (isCatPrinter) {
+    await sendCatPrinterBitmapOverGatt(printChar, payload, onStatus);
+  } else {
+    if (onStatus) onStatus("Enviando balanço em texto ESC/POS...");
+    const cleanEscPos = (txt: string) =>
+      String(txt || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^\x20-\x7E\n]/g, " ");
+    const enc = (t: string) => new TextEncoder().encode(cleanEscPos(t));
+    const div = "--------------------------------\n";
+    const parts: Uint8Array[] = [
+      new Uint8Array([0x1b, 0x40, 0x1b, 0x61, 0x01, 0x1b, 0x45, 0x01]),
+      enc(`${(payload.storeName || "ESTABELECIMENTO").toUpperCase()}\n`),
+      enc(`${payload.title}\n`),
+      new Uint8Array([0x1b, 0x61, 0x00]),
+      enc(`${payload.dateStr}\n`),
+      enc(div),
+      ...payload.lines.map((l) => enc(`${l.left}: ${l.right}\n`)),
+      enc(div),
+      ...payload.summaryLines.map((s) => enc(`${s.label} ${s.value}\n`)),
+      enc(div),
+      enc(`${payload.footerNote || ""}\n\n\n\n`),
+      new Uint8Array([0x1b, 0x64, Math.min(Math.max(config.feedLines || 4, 2), 8)])
+    ];
+    const total = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
+    let off = 0;
+    for (const p of parts) {
+      total.set(p, off);
+      off += p.length;
+    }
+    for (let i = 0; i < total.length; i += 20) {
+      const slice = total.slice(i, i + 20);
+      if (printChar.properties?.writeWithoutResponse) {
+        await printChar.writeValueWithoutResponse(slice);
+      } else {
+        await printChar.writeValue(slice);
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    if (onStatus) onStatus("Impressão Bluetooth concluída! ✅");
+  }
+
+  setTimeout(() => {
+    try {
+      device.gatt.disconnect();
+    } catch {}
+  }, 900);
+  return true;
 }
 
 export function downloadReceiptPngDirect(blob: Blob, filename: string): string {

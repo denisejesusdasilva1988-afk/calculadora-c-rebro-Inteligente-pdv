@@ -1,6 +1,6 @@
 // Service Worker para a Calculadora Cérebro Inteligente (PWA)
-// Incrementado para cerebro-pdv-v20: sincronização global de pátios, contagem exata de garrafas/kg e atalhos PWA
-const CACHE_NAME = 'cerebro-pdv-v20';
+// Incrementado para cerebro-pdv-v21: suporte Bluetooth Fun Print, foto Galeria JPG e balanco 57mm
+const CACHE_NAME = 'cerebro-pdv-v21';
 const ASSETS_TO_CACHE = [
   './manifest.json',
   './icon.svg',
