@@ -24,6 +24,7 @@ export interface CarrocinhaMaterialSource {
 export interface CarrocinhaSaleDraftLine {
   materialId: string;
   weightKgStr: string;
+  bagTareStr: string;
   unitsStr: string;
   revenueStr: string;
   manualRevenue: boolean;
@@ -47,6 +48,7 @@ interface CarrocinhaDailySaleModalProps {
     buyerName: string;
     paymentMethod: "dinheiro" | "pix" | "cartao_debito" | "cartao_credito";
     originType: "compra" | "coleta_propria";
+    clearEntireYard?: boolean;
   }) => void;
 }
 
@@ -66,6 +68,7 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
   >("dinheiro");
   const [originType, setOriginType] = useState<"compra" | "coleta_propria">("compra");
   const [extraMatId, setExtraMatId] = useState<string>("");
+  const [clearEntireYard, setClearEntireYard] = useState<boolean>(false);
 
   const activeBuyerObj = useMemo(
     () => buyers.find((b) => b.id === selectedBuyerId) || null,
@@ -93,6 +96,7 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
         return {
           materialId: m.id,
           weightKgStr: kg > 0 ? String(kg) : "",
+          bagTareStr: "",
           unitsStr: units > 0 ? String(units) : "",
           revenueStr: estRev,
           manualRevenue: false
@@ -115,6 +119,7 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
           {
             materialId: firstMat.id,
             weightKgStr: "",
+            bagTareStr: "",
             unitsStr: "",
             revenueStr: "",
             manualRevenue: false
@@ -124,6 +129,7 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
         setLines(initial);
       }
       setOriginType("compra");
+      setClearEntireYard(false);
       setExtraMatId(materials[0]?.id || "");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -145,7 +151,9 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
     lines.forEach((ln) => {
       const mat = materialById.get(ln.materialId);
       if (!mat) return;
-      const w = roundWeightKg(parseFloat(ln.weightKgStr.replace(",", ".")) || 0);
+      const grossW = roundWeightKg(parseFloat(ln.weightKgStr.replace(",", ".")) || 0);
+      const tareW = roundWeightKg(parseFloat((ln.bagTareStr || "").replace(",", ".")) || 0);
+      const w = roundWeightKg(Math.max(0, grossW - tareW));
       const u = Math.max(0, parseInt(ln.unitsStr || "0", 10) || 0);
       const rev = roundCurrencyBrl(parseFloat(ln.revenueStr.replace(",", ".")) || 0);
       if (w <= 0 && u <= 0 && rev <= 0) return;
@@ -269,6 +277,7 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
                     prev.map((l) => ({
                       ...l,
                       weightKgStr: "",
+                      bagTareStr: "",
                       unitsStr: "",
                       revenueStr: "",
                       manualRevenue: false
@@ -310,6 +319,7 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
                       {
                         materialId: mat.id,
                         weightKgStr: kg > 0 ? String(kg) : "",
+                        bagTareStr: "",
                         unitsStr: (mat.stockUnits || 0) > 0 ? String(mat.stockUnits) : "",
                         revenueStr: kg > 0 && sellP > 0 ? roundCurrencyBrl(kg * sellP).toFixed(2) : "",
                         manualRevenue: false
@@ -368,11 +378,11 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div className="flex items-center gap-1.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <div className="sm:col-span-5 flex items-center gap-1.5">
                       <div className="flex-1">
                         <label className="text-[10px] font-bold text-slate-400 block mb-0.5">
-                          {unit === "L" ? "Litros (L) Baixado / Vendido" : "Kg Baixado / Vendido"}
+                          {unit === "L" ? "Litros (L) Bruto" : "Peso Bruto (kg)"}
                         </label>
                         <input
                           type="text"
@@ -380,14 +390,16 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
                           value={ln.weightKgStr}
                           onChange={(e) => {
                             const val = e.target.value;
-                            const parsedKg = Math.max(0, parseFloat(val.replace(",", ".")) || 0);
+                            const parsedGross = Math.max(0, parseFloat(val.replace(",", ".")) || 0);
                             setLines((prev) =>
                               prev.map((item) => {
                                 if (item.materialId !== ln.materialId) return item;
+                                const tare = Math.max(0, parseFloat((item.bagTareStr || "").replace(",", ".")) || 0);
+                                const netW = roundWeightKg(Math.max(0, parsedGross - tare));
                                 const nextRev =
                                   !item.manualRevenue && sellP > 0
-                                    ? parsedKg > 0
-                                      ? roundCurrencyBrl(parsedKg * sellP).toFixed(2)
+                                    ? netW > 0
+                                      ? roundCurrencyBrl(netW * sellP).toFixed(2)
                                       : ""
                                     : item.revenueStr;
                                 return { ...item, weightKgStr: val, revenueStr: nextRev };
@@ -404,17 +416,18 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
                           onClick={() => {
                             const fullKg = roundWeightKg(mat.stockKg || 0);
                             setLines((prev) =>
-                              prev.map((item) =>
-                                item.materialId === ln.materialId
-                                  ? {
-                                      ...item,
-                                      weightKgStr: String(fullKg),
-                                      revenueStr:
-                                        sellP > 0 ? roundCurrencyBrl(fullKg * sellP).toFixed(2) : item.revenueStr,
-                                      manualRevenue: false
-                                    }
-                                  : item
-                              )
+                              prev.map((item) => {
+                                if (item.materialId !== ln.materialId) return item;
+                                const tare = Math.max(0, parseFloat((item.bagTareStr || "").replace(",", ".")) || 0);
+                                const netW = roundWeightKg(Math.max(0, fullKg - tare));
+                                return {
+                                  ...item,
+                                  weightKgStr: String(fullKg),
+                                  revenueStr:
+                                    sellP > 0 ? roundCurrencyBrl(netW * sellP).toFixed(2) : item.revenueStr,
+                                  manualRevenue: false
+                                };
+                              })
                             );
                           }}
                           className="min-h-[42px] mt-4 px-2.5 bg-slate-800 hover:bg-cyan-500 hover:text-slate-950 text-cyan-300 font-black text-[11px] rounded-xl cursor-pointer"
@@ -424,7 +437,38 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
                       )}
                     </div>
 
-                    <div>
+                    <div className="sm:col-span-3">
+                      <label className="text-[10px] font-bold text-amber-300 block mb-0.5">
+                        Tara Bag (kg)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={ln.bagTareStr}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const parsedTare = Math.max(0, parseFloat(val.replace(",", ".")) || 0);
+                          setLines((prev) =>
+                            prev.map((item) => {
+                              if (item.materialId !== ln.materialId) return item;
+                              const gross = Math.max(0, parseFloat(item.weightKgStr.replace(",", ".")) || 0);
+                              const netW = roundWeightKg(Math.max(0, gross - parsedTare));
+                              const nextRev =
+                                !item.manualRevenue && sellP > 0
+                                  ? netW > 0
+                                    ? roundCurrencyBrl(netW * sellP).toFixed(2)
+                                    : ""
+                                  : item.revenueStr;
+                              return { ...item, bagTareStr: val, revenueStr: nextRev };
+                            })
+                          );
+                        }}
+                        placeholder="0.00"
+                        className="w-full min-h-[42px] bg-slate-900 border border-amber-500/35 rounded-xl px-2.5 font-mono font-bold text-amber-300 text-sm outline-none"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-4">
                       <label className="text-[10px] font-bold text-emerald-300 block mb-0.5">
                         Valor Recebido (R$)
                       </label>
@@ -447,6 +491,17 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
                       />
                     </div>
                   </div>
+                  {(() => {
+                    const gross = roundWeightKg(parseFloat(ln.weightKgStr.replace(",", ".")) || 0);
+                    const tare = roundWeightKg(parseFloat((ln.bagTareStr || "").replace(",", ".")) || 0);
+                    if (tare <= 0) return null;
+                    const net = roundWeightKg(Math.max(0, gross - tare));
+                    return (
+                      <div className="text-[11px] font-mono text-amber-200 tabular-nums">
+                        Líquido após descontar tara da bag: <strong className="text-emerald-300">{formatWeightKgDetailed(net)} {unit}</strong> ({formatWeightKgDetailed(gross)} − {formatWeightKgDetailed(tare)})
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -472,7 +527,9 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
                         const mat = materialById.get(item.materialId);
                         if (!mat || item.manualRevenue) return item;
                         const p = resolveEffectiveSellPrice(mat, b);
-                        const w = roundWeightKg(parseFloat(item.weightKgStr.replace(",", ".")) || 0);
+                        const gross = roundWeightKg(parseFloat(item.weightKgStr.replace(",", ".")) || 0);
+                        const tare = roundWeightKg(parseFloat((item.bagTareStr || "").replace(",", ".")) || 0);
+                        const w = roundWeightKg(Math.max(0, gross - tare));
                         return {
                           ...item,
                           revenueStr: w > 0 && p > 0 ? roundCurrencyBrl(w * p).toFixed(2) : item.revenueStr
@@ -551,6 +608,24 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
           </div>
         </div>
 
+        {/* Esvaziar Pátio Todo ao Confirmar (para recomeçar sem sobras de quebra/tara) */}
+        <label className="p-3 bg-slate-950 rounded-2xl border border-amber-400/35 flex items-start gap-2.5 cursor-pointer text-xs">
+          <input
+            type="checkbox"
+            checked={clearEntireYard}
+            onChange={(e) => setClearEntireYard(e.target.checked)}
+            className="mt-0.5 w-4 h-4 accent-amber-400 cursor-pointer shrink-0"
+          />
+          <div className="space-y-0.5">
+            <strong className="text-amber-300 block">
+              🧹 Esvaziar Pátio Todo ao Confirmar (Zerar sobras e quebras de balança)
+            </strong>
+            <span className="text-[11px] text-slate-400 block">
+              Marque quando toda a carga saiu do pátio nas bags e você quer zerar todas as gramas/quebras residuais para recomeçar a próxima compra do zero.
+            </span>
+          </div>
+        </label>
+
         {/* Botões finais */}
         <div className="flex items-center justify-end gap-2 pt-1">
           <button
@@ -568,7 +643,8 @@ export const CarrocinhaDailySaleModal: React.FC<CarrocinhaDailySaleModalProps> =
                 lines: summary.validLines,
                 buyerName: buyerName.trim() || "Carrocinha / Revenda do Dia",
                 paymentMethod,
-                originType
+                originType,
+                clearEntireYard
               });
             }}
             className="min-h-[48px] px-5 bg-gradient-to-r from-cyan-400 to-emerald-400 hover:from-cyan-300 hover:to-emerald-300 disabled:opacity-40 text-slate-950 font-black text-xs sm:text-sm uppercase rounded-xl cursor-pointer touch-manipulation"

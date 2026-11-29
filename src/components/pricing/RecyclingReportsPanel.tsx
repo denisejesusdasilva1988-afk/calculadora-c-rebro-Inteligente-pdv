@@ -22,16 +22,19 @@ import {
   Wallet,
   X
 } from "lucide-react";
-import { formatBrl, formatWeightKgDetailed, roundCurrencyBrl } from "../../utils/scrapHardwareHelper";
+import { formatBrl, formatWeightKgDetailed, roundCurrencyBrl, roundWeightKg } from "../../utils/scrapHardwareHelper";
 import {
   buildCashBalanceReceiptPayload,
   buildCycleClosureReceiptPayload,
   buildCycleClosureWhatsAppText,
   buildDailyReportReceiptPayload,
   buildDailyReportWhatsAppText,
+  buildDetailedShiftAuditPayload,
+  buildDetailedShiftAuditWhatsAppText,
   computeCashCycleHealth,
   computeRecyclingPeriodReport,
   formatDateKeyToPtBr,
+  getDefaultCycleStartIso,
   RecyclingCashAdjustment,
   RecyclingCashCycleClosure,
   ReportBottleCatalogItem,
@@ -82,6 +85,9 @@ interface RecyclingReportsPanelProps {
   onDownloadReportPng: (payload: ThermalCanvasReceiptPayload, dateTag: string) => void;
   onShareFunPrint57mm: (payload: ThermalCanvasReceiptPayload, dateTag: string) => void;
   onShareReportWhatsApp: (text: string) => void;
+  onFixTicketAsPaid?: (ticketId: string, method: "dinheiro" | "pix") => void;
+  onOpenZeroYardModal?: () => void;
+  onRestartBiCycleKeepStock?: () => void;
 }
 
 export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
@@ -112,11 +118,23 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
   onPrintReport57mm,
   onDownloadReportPng,
   onShareFunPrint57mm,
-  onShareReportWhatsApp
+  onShareReportWhatsApp,
+  onFixTicketAsPaid,
+  onOpenZeroYardModal,
+  onRestartBiCycleKeepStock
 }) => {
   const [period, setPeriod] = useState<ReportPeriodFilter>("hoje");
   const [customDateKey, setCustomDateKey] = useState<string>(() => toLocalDateKey(new Date()));
   const [sectorFilter, setSectorFilter] = useState<ReportSectorFilter>("todos");
+  const [onlyCurrentCycleScope, setOnlyCurrentCycleScope] = useState<boolean>(() => {
+    const startMs = Date.parse(cashCycleStartedAtIso);
+    const defaultDayMs = Date.parse(getDefaultCycleStartIso());
+    return (
+      cashCycleClosings.length > 0 ||
+      (Number.isFinite(startMs) && Number.isFinite(defaultDayMs) && startMs > defaultDayMs + 60000)
+    );
+  });
+  const [showRestartBiConfirm, setShowRestartBiConfirm] = useState<boolean>(false);
   const [timelineKindFilter, setTimelineKindFilter] = useState<
     "todos" | "entradas" | "vendas" | "acertos"
   >("todos");
@@ -133,6 +151,60 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
   const [adjMethod, setAdjMethod] = useState<"dinheiro" | "pix">("dinheiro");
   const [showCashGuide, setShowCashGuide] = useState<boolean>(false);
   const [reinvestGoalDraft, setReinvestGoalDraft] = useState<string>("20,00");
+  const [showDrawerCounter, setShowDrawerCounter] = useState<boolean>(false);
+  const [expandedAuditCollabKey, setExpandedAuditCollabKey] = useState<string | null>(null);
+  const [expandAllAuditCollabs, setExpandAllAuditCollabs] = useState<boolean>(true);
+  const [drawerDenomCounts, setDrawerDenomCounts] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem("pdv_dw_cash_drawer_counts_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    } catch {}
+    return {};
+  });
+
+  const CASH_DENOMINATIONS: { key: string; label: string; value: number; isCoin?: boolean }[] = [
+    { key: "100", label: "R$ 100", value: 100 },
+    { key: "50", label: "R$ 50", value: 50 },
+    { key: "20", label: "R$ 20", value: 20 },
+    { key: "10", label: "R$ 10", value: 10 },
+    { key: "5", label: "R$ 5", value: 5 },
+    { key: "2", label: "R$ 2", value: 2 },
+    { key: "1", label: "R$ 1,00", value: 1, isCoin: true },
+    { key: "0.50", label: "50 cent", value: 0.5, isCoin: true },
+    { key: "0.25", label: "25 cent", value: 0.25, isCoin: true },
+    { key: "0.10", label: "10 cent", value: 0.1, isCoin: true },
+    { key: "0.05", label: "5 cent", value: 0.05, isCoin: true }
+  ];
+
+  const updateDenomCount = (key: string, nextQty: number) => {
+    const cleanQty = Math.max(0, Math.round(nextQty));
+    setDrawerDenomCounts((prev) => {
+      const next = { ...prev, [key]: cleanQty };
+      try {
+        localStorage.setItem("pdv_dw_cash_drawer_counts_v1", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const resetDenomCounts = () => {
+    setDrawerDenomCounts({});
+    try {
+      localStorage.removeItem("pdv_dw_cash_drawer_counts_v1");
+    } catch {}
+  };
+
+  const countedPhysicalDrawerTotal = useMemo(() => {
+    let sum = 0;
+    CASH_DENOMINATIONS.forEach((d) => {
+      const qty = Math.max(0, Number(drawerDenomCounts[d.key]) || 0);
+      sum += qty * d.value;
+    });
+    return roundCurrencyBrl(sum);
+  }, [drawerDenomCounts]);
 
   const report = useMemo(
     () =>
@@ -146,7 +218,8 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
         period,
         customDateKey,
         sectorFilter,
-        sellPricePerKg
+        sellPricePerKg,
+        minTimestampIso: onlyCurrentCycleScope ? cashCycleStartedAtIso : undefined
       }),
     [
       purchaseHistory,
@@ -158,7 +231,9 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
       period,
       customDateKey,
       sectorFilter,
-      sellPricePerKg
+      sellPricePerKg,
+      onlyCurrentCycleScope,
+      cashCycleStartedAtIso
     ]
   );
 
@@ -363,8 +438,81 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
               <Share2 className="w-4 h-4" />
               <span>WhatsApp</span>
             </button>
+
+            {onRestartBiCycleKeepStock && (
+              <button
+                type="button"
+                onClick={() => setShowRestartBiConfirm((v) => !v)}
+                className="min-h-[44px] px-3.5 py-2 bg-emerald-950/80 hover:bg-emerald-500 text-emerald-200 hover:text-slate-950 font-black text-xs rounded-xl border border-emerald-400/50 flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0 transition-colors"
+                title="Zera apenas as contas de BI, Auditoria e Caixa do ciclo atual para recomeçar limpo, guardando as datas antigas no Histórico e mantendo 100% do seu Estoque intacto!"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>🌱 Novo Ciclo BI (Manter Estoque)</span>
+              </button>
+            )}
+
+            {onOpenZeroYardModal && (
+              <button
+                type="button"
+                onClick={onOpenZeroYardModal}
+                className="min-h-[44px] px-3.5 py-2 bg-rose-950/70 hover:bg-rose-600 text-rose-200 hover:text-white font-black text-xs rounded-xl border border-rose-500/45 flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0 transition-colors"
+                title="Opções de limpeza de ciclo ou pátio físico"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Zerar Ciclo / Pátio</span>
+              </button>
+            )}
           </div>
         </div>
+
+        {/* CONFIRMAÇÃO SEGURA DE NOVO CICLO BI & AUDITORIA (O RECOMEÇO SEM APAGAR ESTOQUE) */}
+        {showRestartBiConfirm && onRestartBiCycleKeepStock && (
+          <div className="p-4 bg-emerald-950/50 border-2 border-emerald-400/55 rounded-2xl space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h4 className="text-sm font-black text-emerald-300">
+                  🌱 Novo Ciclo de BI &amp; Auditoria — O Recomeço Seguro
+                </h4>
+                <p className="text-xs text-slate-200 leading-relaxed">
+                  Use quando estiver aprendendo o app ou após lançamentos errados sem sangria/suprimento: o ciclo atual fica{" "}
+                  <strong className="text-white">guardado com data no Histórico de Ciclos Passados</strong> e todas as contas de BI, Auditoria e Caixa recomeçam em{" "}
+                  <strong className="text-emerald-300">R$ 0,00</strong> a partir de agora.{" "}
+                  <strong className="text-amber-300">100% do seu Estoque de Vidros, Ferro Velho, preços e colaboradores permanecem intactos!</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRestartBiConfirm(false)}
+                className="p-1.5 rounded-lg bg-slate-900 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowRestartBiConfirm(false)}
+                className="min-h-[42px] px-4 py-2 bg-slate-900 hover:bg-slate-800 text-slate-300 font-bold text-xs rounded-xl border border-white/10 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onRestartBiCycleKeepStock();
+                  setOpeningDraft("0,00");
+                  setOnlyCurrentCycleScope(true);
+                  setPeriod("hoje");
+                  setShowRestartBiConfirm(false);
+                  setShowClosedCyclesList(true);
+                }}
+                className="min-h-[44px] px-5 py-2 bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs uppercase rounded-xl shadow-lg cursor-pointer"
+              >
+                Confirmar Novo Ciclo (Manter 100% do Estoque) ✅
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* CONTROLES DE PERÍODO E SETOR */}
         <div className="space-y-3">
@@ -436,33 +584,60 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
             </div>
           </div>
 
-          {report.activeDateKeys.length > 0 && (
-            <div className="flex items-center gap-1.5 flex-wrap text-xs">
-              <span className="text-[11px] font-bold text-slate-400 mr-1">Dias com movimento:</span>
-              {report.activeDateKeys.slice(0, 6).map((dk) => {
-                const isSelected =
-                  (period === "data_especifica" && customDateKey === dk) ||
-                  (period === "hoje" && dk === report.todayKey);
-                return (
-                  <button
-                    key={dk}
-                    type="button"
-                    onClick={() => {
-                      setCustomDateKey(dk);
-                      setPeriod("data_especifica");
-                    }}
-                    className={`min-h-[34px] px-2.5 py-1 rounded-lg font-mono font-bold text-[11px] border cursor-pointer touch-manipulation transition-colors ${
-                      isSelected
-                        ? "bg-amber-400 text-slate-950 border-amber-300"
-                        : "bg-slate-950 text-slate-300 border-white/10 hover:border-amber-400/50"
-                    }`}
-                  >
-                    {dk === report.todayKey ? `Hoje (${formatDateKeyToPtBr(dk)})` : formatDateKeyToPtBr(dk)}
-                  </button>
-                );
-              })}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+            <div className="flex items-center gap-1.5 p-1 bg-slate-950 rounded-xl border border-white/10 w-fit">
+              <button
+                type="button"
+                onClick={() => setOnlyCurrentCycleScope(true)}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-black whitespace-nowrap cursor-pointer transition-colors ${
+                  onlyCurrentCycleScope
+                    ? "bg-emerald-500 text-slate-950"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                🌱 Ciclo Atual ({cycleStartLabel})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOnlyCurrentCycleScope(false)}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-black whitespace-nowrap cursor-pointer transition-colors ${
+                  !onlyCurrentCycleScope
+                    ? "bg-purple-500 text-white"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                📜 Histórico Completo (Todas as Datas)
+              </button>
             </div>
-          )}
+
+            {report.activeDateKeys.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                <span className="text-[11px] font-bold text-slate-400 mr-1">Dias com movimento:</span>
+                {report.activeDateKeys.slice(0, 6).map((dk) => {
+                  const isSelected =
+                    (period === "data_especifica" && customDateKey === dk) ||
+                    (period === "hoje" && dk === report.todayKey);
+                  return (
+                    <button
+                      key={dk}
+                      type="button"
+                      onClick={() => {
+                        setCustomDateKey(dk);
+                        setPeriod("data_especifica");
+                      }}
+                      className={`min-h-[34px] px-2.5 py-1 rounded-lg font-mono font-bold text-[11px] border cursor-pointer touch-manipulation transition-colors ${
+                        isSelected
+                          ? "bg-amber-400 text-slate-950 border-amber-300"
+                          : "bg-slate-950 text-slate-300 border-white/10 hover:border-amber-400/50"
+                      }`}
+                    >
+                      {dk === report.todayKey ? `Hoje (${formatDateKeyToPtBr(dk)})` : formatDateKeyToPtBr(dk)}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -833,6 +1008,145 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
             </div>
           );
         })()}
+
+        {/* CONFERÊNCIA DE CÉDULAS E MOEDAS NA GAVETA (CONTAGEM FÍSICA DO CAIXA) */}
+        <div className="bg-slate-950/90 rounded-2xl border border-cyan-500/30 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowDrawerCounter((v) => !v)}
+            className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-black text-cyan-200 hover:bg-slate-900/80 cursor-pointer"
+          >
+            <span className="flex items-center gap-2">
+              <Wallet className="w-4 h-4 text-cyan-400 shrink-0" />
+              <span>💵 Conferir Cédulas &amp; Moedas na Gaveta (Bater Troco Físico)</span>
+            </span>
+            <div className="flex items-center gap-2 tabular-nums">
+              {countedPhysicalDrawerTotal > 0 && (
+                <span className="font-mono text-emerald-300">
+                  Contado: R$ {formatBrl(countedPhysicalDrawerTotal)}
+                </span>
+              )}
+              {showDrawerCounter ? (
+                <ChevronUp className="w-4 h-4 text-cyan-400 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-cyan-400 shrink-0" />
+              )}
+            </div>
+          </button>
+
+          {showDrawerCounter && (() => {
+            const expectedDrawer = roundCurrencyBrl(cashHealth.expectedPhysicalDrawerCash);
+            const diffDrawer = Number((countedPhysicalDrawerTotal - expectedDrawer).toFixed(2));
+            const isMatched = Math.abs(diffDrawer) <= 0.05;
+            return (
+              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-white/10 space-y-3 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-300">
+                    Conte as notas e moedas que sobraram na gaveta (ex: 1 nota de 10 + 1 de 2 + 1 moeda 50c + 2 de 10c + 1 de 5c = R$ 12,75) para conferir se bate com o sistema.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={resetDenomCounts}
+                    className="min-h-[34px] px-2.5 bg-slate-900 hover:bg-slate-800 text-slate-300 font-bold text-[11px] rounded-lg border border-white/10 cursor-pointer shrink-0"
+                  >
+                    Zerar Contagem
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 tabular-nums">
+                  {CASH_DENOMINATIONS.map((denom) => {
+                    const qty = Math.max(0, Number(drawerDenomCounts[denom.key]) || 0);
+                    const sub = roundCurrencyBrl(qty * denom.value);
+                    return (
+                      <div
+                        key={denom.key}
+                        className={`p-2 rounded-xl border space-y-1.5 ${
+                          qty > 0
+                            ? "bg-cyan-950/30 border-cyan-400/50"
+                            : "bg-slate-900 border-white/10"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-[11px]">
+                          <strong className={denom.isCoin ? "text-amber-300" : "text-emerald-300"}>
+                            {denom.label}
+                          </strong>
+                          <span className="font-mono text-slate-400">
+                            {sub > 0 ? `R$ ${formatBrl(sub)}` : "—"}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => updateDenomCount(denom.key, qty - 1)}
+                            className="w-8 h-8 rounded-lg bg-slate-950 hover:bg-slate-800 text-slate-200 font-black cursor-pointer"
+                          >
+                            −
+                          </button>
+                          <input
+                            type="number"
+                            min={0}
+                            inputMode="numeric"
+                            value={qty === 0 ? "" : qty}
+                            placeholder="0"
+                            onChange={(e) => updateDenomCount(denom.key, parseInt(e.target.value || "0", 10) || 0)}
+                            className="w-full h-8 bg-slate-950 border border-white/15 rounded-lg text-center font-mono font-black text-white text-xs outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => updateDenomCount(denom.key, qty + 1)}
+                            className="w-8 h-8 rounded-lg bg-slate-950 hover:bg-cyan-500 hover:text-slate-950 text-cyan-300 font-black cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 tabular-nums">
+                  <div className="p-2.5 bg-slate-900 rounded-xl border border-white/10">
+                    <span className="text-[10.5px] text-slate-400 block">Contado na Gaveta (Notas/Moedas)</span>
+                    <strong className="font-mono font-black text-base text-white">
+                      R$ {formatBrl(countedPhysicalDrawerTotal)}
+                    </strong>
+                  </div>
+                  <div className="p-2.5 bg-slate-900 rounded-xl border border-white/10">
+                    <span className="text-[10.5px] text-slate-400 block">
+                      Esperado em Dinheiro Físico
+                      {cashHealth.pixPaidImmediate > 0 ? ` (Pix sai fora: R$ ${formatBrl(cashHealth.pixPaidImmediate)})` : ""}
+                    </span>
+                    <strong className="font-mono font-black text-base text-cyan-300">
+                      R$ {formatBrl(expectedDrawer)}
+                    </strong>
+                  </div>
+                  <div
+                    className={`p-2.5 rounded-xl border ${
+                      isMatched
+                        ? "bg-emerald-950/35 border-emerald-500/45"
+                        : diffDrawer > 0
+                        ? "bg-amber-950/35 border-amber-400/45"
+                        : "bg-rose-950/35 border-rose-500/45"
+                    }`}
+                  >
+                    <span className="text-[10.5px] text-slate-300 block">Diferença da Gaveta</span>
+                    <strong
+                      className={`font-mono font-black text-base ${
+                        isMatched ? "text-emerald-300" : diffDrawer > 0 ? "text-amber-300" : "text-rose-300"
+                      }`}
+                    >
+                      {isMatched
+                        ? "✅ Gaveta Batida!"
+                        : diffDrawer > 0
+                        ? `Sobra +R$ ${formatBrl(diffDrawer)}`
+                        : `Falta −R$ ${formatBrl(Math.abs(diffDrawer))}`}
+                    </strong>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
 
         {/* BARRA DE IMPRESSÃO / PNG / FUN PRINT DO BALANÇO DO CAIXA DO DIA */}
         <div className="p-3 bg-slate-950/90 rounded-2xl border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -1224,8 +1538,16 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
         buyers={scrapBuyers}
         buyerRows={report.buyerRows}
         periodLabel={report.periodLabel}
+        storeName={storeName}
+        storeCnpj={storeCnpj}
+        roundingLossTotal={report.roundingLossTotal}
+        isGeneratingFunPrint={isGeneratingFunPrint}
         onSaveBuyers={onSaveScrapBuyers}
         onOpenBatchSaleForBuyer={(buyerId) => onOpenCarrocinhaBatchSaleModal(buyerId)}
+        onPrintProof57mm={onPrintReport57mm}
+        onDownloadProofPng={onDownloadReportPng}
+        onShareProofFunPrint={onShareFunPrint57mm}
+        onShareProofWhatsApp={onShareReportWhatsApp}
       />
 
       {/* COMPARATIVO: COMPRAS DE COLABORADORES VS COLETAS PRÓPRIAS (100% LUCRO) */}
@@ -1295,6 +1617,496 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
             </div>
           </div>
         </div>
+      </div>
+
+      {/* SEPARAÇÃO LIMPA P/ FECHAMENTO: APENAS COMPRAS PAGAS C/ CAIXA × COLETAS PRÓPRIAS (100%) × TUDO P/ REVENDA */}
+      <div className="bg-slate-900 border border-cyan-500/35 rounded-3xl p-4 sm:p-5 space-y-3.5">
+        <div className="border-b border-white/10 pb-3">
+          <h4 className="text-base font-black text-white">
+            Separação Limpa para Fechamento — Compras do Caixa × Coletas Próprias × Revenda no Ferro Velho
+          </h4>
+          <p className="text-xs text-slate-300 mt-0.5">
+            Veja separado quanto custou apenas o que você pagou com o caixa, o efeito dos arredondamentos (Lucro Bruto vs Líquido Real), suas coletas próprias 100% lucro e o total previsto ao revender tudo junto.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 tabular-nums text-xs">
+          {/* BLOCO 1: APENAS COMPRAS PAGAS */}
+          <div className="p-3.5 bg-slate-950 rounded-2xl border border-amber-500/35 space-y-2">
+            <div className="flex items-center justify-between">
+              <strong className="text-amber-300 font-black">1. Apenas Compras (Pagas c/ Caixa)</strong>
+              <span className="font-mono text-[11px] text-slate-400">{report.paidPurchasesOnly.count} cupons</span>
+            </div>
+            <div className="space-y-1">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Peso Comprado:</span>
+                <strong className="font-mono text-white">
+                  {formatWeightKgDetailed(report.paidPurchasesOnly.weightKg)} kg
+                  {report.paidPurchasesOnly.liters > 0 ? ` + ${formatWeightKgDetailed(report.paidPurchasesOnly.liters)} L` : ""}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Valor Exato da Balança:</span>
+                <strong className="font-mono text-slate-200">R$ {formatBrl(report.paidPurchasesOnly.exactSubtotal)}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Arredondamentos (+Pago):</span>
+                <strong className="font-mono text-rose-300">
+                  {report.paidPurchasesOnly.roundingLoss > 0 ? `−R$ ${formatBrl(report.paidPurchasesOnly.roundingLoss)}` : "R$ 0,00"}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Total Pago (Dinheiro + Pix):</span>
+                <strong className="font-mono text-amber-300">
+                  R$ {formatBrl(report.paidPurchasesOnly.paidImmediate)}
+                  {report.paidPurchasesOnly.caderninhoAdded > 0 ? ` (+R$ ${formatBrl(report.paidPurchasesOnly.caderninhoAdded)} cad.)` : ""}
+                </strong>
+              </div>
+              <div className="flex justify-between pt-1 border-t border-white/10">
+                <span className="text-slate-300">Previsto no Ferro Velho:</span>
+                <strong className="font-mono text-cyan-300">R$ {formatBrl(report.paidPurchasesOnly.projectedResaleValue)}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Lucro Bruto (s/ arredondar):</span>
+                <strong className="font-mono text-emerald-300">
+                  {report.paidPurchasesOnly.projectedGrossProfitBeforeRounding >= 0 ? "+" : ""}R$ {formatBrl(report.paidPurchasesOnly.projectedGrossProfitBeforeRounding)}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-emerald-200 font-bold">Lucro Líquido Real (Compras):</span>
+                <strong className={`font-mono font-black ${report.paidPurchasesOnly.projectedRealNetProfitAfterRounding >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                  {report.paidPurchasesOnly.projectedRealNetProfitAfterRounding >= 0 ? "+" : ""}R$ {formatBrl(report.paidPurchasesOnly.projectedRealNetProfitAfterRounding)}
+                </strong>
+              </div>
+            </div>
+          </div>
+
+          {/* BLOCO 2: APENAS COLETAS PRÓPRIAS */}
+          <div className="p-3.5 bg-slate-950 rounded-2xl border border-amber-400/40 space-y-2">
+            <div className="flex items-center justify-between">
+              <strong className="text-amber-300 font-black">2. Coletas Próprias / Doações</strong>
+              <span className="font-mono text-[11px] text-slate-400">{report.ownDonationsOnly.count} lançamentos</span>
+            </div>
+            <div className="space-y-1">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Peso Próprio / Doado:</span>
+                <strong className="font-mono text-white">
+                  {formatWeightKgDetailed(report.ownDonationsOnly.weightKg)} kg
+                  {report.ownDonationsOnly.liters > 0 ? ` + ${formatWeightKgDetailed(report.ownDonationsOnly.liters)} L` : ""}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Custo Pago do Caixa:</span>
+                <strong className="font-mono text-emerald-300">R$ 0,00</strong>
+              </div>
+              <div className="flex justify-between pt-1 border-t border-white/10">
+                <span className="text-amber-200 font-bold">Previsto no Ferro Velho (100% Lucro):</span>
+                <strong className="font-mono font-black text-amber-300">
+                  +R$ {formatBrl(report.ownDonationsOnly.projectedResaleValue)}
+                </strong>
+              </div>
+              <p className="text-[11px] text-slate-400 pt-1 leading-relaxed">
+                Esses materiais aumentam o volume do pátio e viram lucro limpo na hora da revenda sem tirar dinheiro do seu giro.
+              </p>
+            </div>
+          </div>
+
+          {/* BLOCO 3: PÁTIO COMPLETO JUNTO P/ REVENDER */}
+          <div className="p-3.5 bg-slate-950 rounded-2xl border border-emerald-500/45 space-y-2">
+            <div className="flex items-center justify-between">
+              <strong className="text-emerald-300 font-black">3. Tudo Junto p/ Revender (Pátio)</strong>
+              <span className="font-mono text-[11px] text-emerald-300">Compras + Própria</span>
+            </div>
+            {(() => {
+              const combinedWeight = roundWeightKg(report.paidPurchasesOnly.weightKg + report.ownDonationsOnly.weightKg);
+              const combinedLiters = roundWeightKg(report.paidPurchasesOnly.liters + report.ownDonationsOnly.liters);
+              const combinedResale = roundCurrencyBrl(
+                report.paidPurchasesOnly.projectedResaleValue + report.ownDonationsOnly.projectedResaleValue
+              );
+              const combinedNetProfit = roundCurrencyBrl(
+                report.paidPurchasesOnly.projectedRealNetProfitAfterRounding + report.ownDonationsOnly.projectedResaleValue
+              );
+              return (
+                <div className="space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Peso Total Acumulado:</span>
+                    <strong className="font-mono text-white">
+                      {formatWeightKgDetailed(combinedWeight)} kg
+                      {combinedLiters > 0 ? ` + ${formatWeightKgDetailed(combinedLiters)} L` : ""}
+                    </strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Total Gasto c/ Compras:</span>
+                    <strong className="font-mono text-amber-300">R$ {formatBrl(report.paidPurchasesOnly.totalPaidOut)}</strong>
+                  </div>
+                  <div className="flex justify-between pt-1 border-t border-white/10">
+                    <span className="text-cyan-200 font-bold">Total Previsto no Ferro Velho:</span>
+                    <strong className="font-mono font-black text-cyan-300 text-sm">
+                      R$ {formatBrl(combinedResale)}
+                    </strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-emerald-200 font-bold">Lucro Líquido Real Combinado:</span>
+                    <strong className={`font-mono font-black text-sm ${combinedNetProfit >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                      {combinedNetProfit >= 0 ? "+" : ""}R$ {formatBrl(combinedNetProfit)}
+                    </strong>
+                  </div>
+                  <p className="text-[10.5px] text-slate-400 pt-1">
+                    Se o estoque já foi baixado hoje, confira também o card "Tem Hoje no Estoque" acima.
+                  </p>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      </div>
+
+      {/* CONFERÊNCIA POR COLABORADOR, CUPONS & VARREDURA AUTOMÁTICA DE ERROS */}
+      <div className="bg-slate-900 border border-white/10 rounded-3xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/10 pb-3">
+          <div>
+            <h4 className="text-base font-black text-white">
+              Auditoria Detalhada das Compras, Cupons &amp; Varredura de Erros ({report.collaboratorAuditRows.length}) — {report.periodLabel}
+            </h4>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Veja item por item de cada cupom (peso, preço/kg, exato da balança, acréscimo/arredondamento, Dinheiro vs Pix) e imprima a auditoria completa para conferir com seu caixa.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                onShareFunPrint57mm(
+                  buildDetailedShiftAuditPayload({ report, cashHealth, storeName, storeCnpj }),
+                  `auditoria_${dateTagForFile}`
+                )
+              }
+              disabled={isGeneratingFunPrint}
+              className="min-h-[38px] px-3 py-1.5 bg-pink-500 hover:bg-pink-400 text-white font-black text-xs rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <span>🐱 Fun Print (Auditoria)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onDownloadReportPng(
+                  buildDetailedShiftAuditPayload({ report, cashHealth, storeName, storeCnpj }),
+                  `auditoria_${dateTagForFile}`
+                )
+              }
+              disabled={isGeneratingFunPrint}
+              className="min-h-[38px] px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-cyan-300 font-black text-xs rounded-xl border border-cyan-500/40 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>🖼️ Foto (.JPG)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onPrintReport57mm(
+                  buildDetailedShiftAuditPayload({ report, cashHealth, storeName, storeCnpj })
+                )
+              }
+              className="min-h-[38px] px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-white font-bold text-xs rounded-xl border border-white/15 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5 text-emerald-400" />
+              <span>57mm</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onShareReportWhatsApp(
+                  buildDetailedShiftAuditWhatsAppText({ report, cashHealth })
+                )
+              }
+              className="min-h-[38px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-black text-xs rounded-xl flex items-center gap-1.5 cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>WhatsApp</span>
+            </button>
+            {report.collaboratorAuditRows.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setExpandAllAuditCollabs((v) => !v);
+                  setExpandedAuditCollabKey(null);
+                }}
+                className="min-h-[38px] px-2.5 py-1.5 bg-slate-950 hover:bg-slate-800 text-slate-300 font-bold text-[11px] rounded-xl border border-white/10 cursor-pointer"
+              >
+                {expandAllAuditCollabs ? "Recolher Tudo" : "Abrir Todos Cupons"}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* RESUMO CONSOLIDADO DE AUDITORIA: INVESTIMENTOS, DINHEIRO, PIX, ARREDONDADO, BRUTO & LÍQUIDO */}
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 tabular-nums text-xs">
+          <div className="p-3 bg-slate-950 rounded-2xl border border-white/10 space-y-0.5">
+            <span className="text-[10.5px] text-slate-400 block">1. Total Comprado</span>
+            <strong className="font-mono font-black text-sm text-white block">
+              {formatWeightKgDetailed(report.paidPurchasesOnly.weightKg)} kg
+              {report.paidPurchasesOnly.liters > 0 ? ` + ${formatWeightKgDetailed(report.paidPurchasesOnly.liters)} L` : ""}
+            </strong>
+            <span className="text-[10.5px] text-slate-400 block">
+              {report.paidPurchasesOnly.count} cupons pagando
+              {report.ownDonationsOnly.weightKg > 0 ? ` · +${formatWeightKgDetailed(report.ownDonationsOnly.weightKg)} kg própria` : ""}
+            </span>
+          </div>
+
+          <div className="p-3 bg-slate-950 rounded-2xl border border-emerald-500/35 space-y-0.5">
+            <span className="text-[10.5px] text-emerald-300 block">2. Dinheiro vs Pix</span>
+            <strong className="font-mono font-black text-sm text-emerald-300 block">
+              Din: R$ {formatBrl(report.paidPurchasesOnly.paidCashImmediate)}
+            </strong>
+            <span className="text-[10.5px] text-cyan-300 font-mono block">
+              Pix: R$ {formatBrl(report.paidPurchasesOnly.paidPixImmediate)}
+              {report.paidPurchasesOnly.caderninhoAdded > 0
+                ? ` · Cad: R$ ${formatBrl(report.paidPurchasesOnly.caderninhoAdded)}`
+                : ""}
+            </span>
+          </div>
+
+          <div className="p-3 bg-slate-950 rounded-2xl border border-amber-500/35 space-y-0.5">
+            <span className="text-[10.5px] text-amber-300 block">3. Investimento &amp; Balança</span>
+            <strong className="font-mono font-black text-sm text-amber-300 block">
+              Pago: R$ {formatBrl(report.paidPurchasesOnly.totalPaidOut)}
+            </strong>
+            <span className="text-[10.5px] text-slate-300 font-mono block">
+              Era p/ dar (Exato): R$ {formatBrl(report.paidPurchasesOnly.exactSubtotal)}
+            </span>
+          </div>
+
+          <div className="p-3 bg-slate-950 rounded-2xl border border-rose-500/35 space-y-0.5">
+            <span className="text-[10.5px] text-rose-300 block">4. Arredondado (Perda)</span>
+            <strong className="font-mono font-black text-sm text-rose-300 block">
+              {report.paidPurchasesOnly.roundingLoss > 0 ? `+R$ ${formatBrl(report.paidPurchasesOnly.roundingLoss)}` : "R$ 0,00"}
+            </strong>
+            <span className="text-[10.5px] text-slate-400 block">
+              Acréscimo dado no troco
+            </span>
+          </div>
+
+          <div className="p-3 bg-slate-950 rounded-2xl border border-cyan-500/40 space-y-0.5 col-span-2 lg:col-span-1">
+            <span className="text-[10.5px] text-cyan-300 block">5. Bruto vs Líquido Real</span>
+            <strong
+              className={`font-mono font-black text-sm block ${
+                report.paidPurchasesOnly.projectedRealNetProfitAfterRounding >= 0 ? "text-emerald-400" : "text-rose-400"
+              }`}
+            >
+              Líq: {report.paidPurchasesOnly.projectedRealNetProfitAfterRounding >= 0 ? "+" : ""}R$ {formatBrl(report.paidPurchasesOnly.projectedRealNetProfitAfterRounding)}
+            </strong>
+            <span className="text-[10.5px] text-slate-300 font-mono block">
+              Bruto (s/ arred): {report.paidPurchasesOnly.projectedGrossProfitBeforeRounding >= 0 ? "+" : ""}R$ {formatBrl(report.paidPurchasesOnly.projectedGrossProfitBeforeRounding)}
+            </span>
+          </div>
+        </div>
+
+        {/* VARREDURA AUTOMÁTICA DE ERROS / ALERTAS DO TURNO */}
+        {report.auditAlerts.length > 0 && (
+          <div className="space-y-2">
+            <span className="text-[11px] font-black uppercase text-amber-300 block">
+              Varredura Automática do Turno ({report.auditAlerts.length} apontamento{report.auditAlerts.length > 1 ? "s" : ""})
+            </span>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              {report.auditAlerts.map((alert) => (
+                <div
+                  key={alert.id}
+                  className={`p-3 rounded-2xl border text-xs space-y-1 ${
+                    alert.severity === "error"
+                      ? "bg-rose-950/35 border-rose-500/45 text-rose-100"
+                      : alert.severity === "warning"
+                      ? "bg-amber-950/30 border-amber-400/45 text-amber-100"
+                      : "bg-cyan-950/30 border-cyan-500/40 text-cyan-100"
+                  }`}
+                >
+                  <div className="font-black flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{alert.title}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-200 leading-relaxed">{alert.detail}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TABELA / LISTA DETALHADA POR COLABORADOR */}
+        {report.collaboratorAuditRows.length === 0 ? (
+          <div className="py-6 text-center text-xs text-slate-400">
+            Nenhum cupom de entrada ou coleta própria lançado em <strong>{report.periodLabel}</strong>.
+          </div>
+        ) : (
+          <div className="space-y-2.5 tabular-nums">
+            {report.collaboratorAuditRows.map((c) => {
+              const isExpanded = expandAllAuditCollabs || expandedAuditCollabKey === c.key;
+              return (
+                <div
+                  key={c.key}
+                  className="bg-slate-950 rounded-2xl border border-white/10 overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (expandAllAuditCollabs) {
+                        setExpandAllAuditCollabs(false);
+                        setExpandedAuditCollabKey(null);
+                      } else {
+                        setExpandedAuditCollabKey(isExpanded ? null : c.key);
+                      }
+                    }}
+                    className="w-full p-3.5 text-left flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 hover:bg-slate-900/70 cursor-pointer"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <strong className="text-sm font-black text-white">{c.name}</strong>
+                        {c.isFounder && (
+                          <span className="text-[10.5px] font-black text-amber-300">
+                            · Coleta Própria (100%)
+                          </span>
+                        )}
+                        <span className="text-[11px] text-slate-400">
+                          · {c.ticketsCount} cupom{c.ticketsCount > 1 ? "s" : ""} ·{" "}
+                          {formatWeightKgDetailed(c.weightKg)} kg
+                          {c.liters > 0 ? ` + ${formatWeightKgDetailed(c.liters)} L` : ""}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Era p/ dar (Exato balança): R$ {formatBrl(c.exactSubtotal)}
+                        {c.roundingLoss > 0 ? ` · Acréscimo/Arredondado: +R$ ${formatBrl(c.roundingLoss)}` : ""}
+                        {c.discountSaved > 0 ? ` · Desconto: −R$ ${formatBrl(c.discountSaved)}` : ""}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 shrink-0 font-mono text-xs">
+                      {!c.isFounder ? (
+                        <>
+                          {c.paidCash > 0 && (
+                            <span className="text-emerald-300 font-bold">
+                              Dinheiro: R$ {formatBrl(c.paidCash)}
+                            </span>
+                          )}
+                          {c.paidPix > 0 && (
+                            <span className="text-cyan-300 font-bold">
+                              Pix: R$ {formatBrl(c.paidPix)}
+                            </span>
+                          )}
+                          {c.addedCaderninho > 0 && (
+                            <span className="text-rose-300 font-black">
+                              Caderninho: R$ {formatBrl(c.addedCaderninho)}
+                            </span>
+                          )}
+                          <span className="text-white font-black text-sm">
+                            Total: R$ {formatBrl(c.couponTotal)}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-amber-300 font-black">R$ 0,00 pago (Própria)</span>
+                      )}
+                      {isExpanded ? (
+                        <ChevronUp className="w-4 h-4 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-slate-400" />
+                      )}
+                    </div>
+                  </button>
+
+                  {isExpanded && (
+                    <div className="px-3.5 pb-3.5 pt-2 border-t border-white/10 space-y-2.5 bg-slate-900/40 text-xs">
+                      {c.tickets.map((tk, tkIdx) => (
+                        <div
+                          key={tk.id}
+                          className="p-3 bg-slate-950 rounded-xl border border-white/10 space-y-2"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 border-b border-white/5 pb-1.5">
+                            <div className="font-bold text-white">
+                              Cupom #{tkIdx + 1} · {tk.timestamp} · Peso Total:{" "}
+                              <span className="font-mono text-cyan-300">
+                                {formatWeightKgDetailed(tk.weightKg)} kg
+                                {tk.liters > 0 ? ` + ${formatWeightKgDetailed(tk.liters)} L` : ""}
+                              </span>
+                            </div>
+                            <span className="font-mono font-black text-emerald-300">
+                              {c.isFounder ? "Coleta Própria (100%)" : `Pago: R$ ${formatBrl(tk.couponTotal)} (${tk.methodLabel})`}
+                            </span>
+                          </div>
+
+                          {/* ITENS DETALHADOS DO CUPOM */}
+                          {tk.detailedItems.length > 0 && (
+                            <div className="space-y-1 pl-2 border-l border-cyan-500/35">
+                              {tk.detailedItems.map((di, dIdx) => (
+                                <div
+                                  key={`${tk.id}_item_${dIdx}`}
+                                  className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] font-mono"
+                                >
+                                  <span className="text-slate-200 font-sans font-semibold">
+                                    {formatWeightKgDetailed(di.weightKg)} {di.unitLabel} {di.name}
+                                    {di.unitPrice > 0 ? ` × R$ ${formatBrl(di.unitPrice)}/${di.unitLabel}` : ""}
+                                  </span>
+                                  <strong className="text-white">R$ {formatBrl(di.exactCost)}</strong>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* FECHAMENTO DO CUPOM: EXATO BALANÇA + ACRÉSCIMO/ARREDONDADO */}
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1.5 border-t border-white/5 text-[11px] font-mono">
+                            <div className="text-slate-300 flex flex-wrap items-center gap-2">
+                              <span>
+                                Era pra dar (Exato): <strong className="text-white">R$ {formatBrl(tk.subtotal)}</strong>
+                              </span>
+                              {tk.roundingLoss > 0 && (
+                                <span className="text-rose-300 font-bold">
+                                  + Acréscimo (Arredondado): +R$ {formatBrl(tk.roundingLoss)}
+                                </span>
+                              )}
+                              {tk.discountSaved > 0 && (
+                                <span className="text-emerald-300 font-bold">
+                                  − Desconto: −R$ {formatBrl(tk.discountSaved)}
+                                </span>
+                              )}
+                              {!c.isFounder && (
+                                <span className="text-emerald-300 font-black">
+                                  = R$ {formatBrl(tk.couponTotal)} ({tk.methodLabel})
+                                </span>
+                              )}
+                            </div>
+
+                            {!c.isFounder && tk.remainingCaderninho > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0 font-sans">
+                                <span className="text-[11px] font-mono font-black text-rose-300 mr-1">
+                                  Caderninho: R$ {formatBrl(tk.remainingCaderninho)}
+                                </span>
+                                {onFixTicketAsPaid && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => onFixTicketAsPaid(tk.id, "dinheiro")}
+                                      className="min-h-[34px] px-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] rounded-lg cursor-pointer"
+                                    >
+                                      Corrigir: Pago Dinheiro
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => onFixTicketAsPaid(tk.id, "pix")}
+                                      className="min-h-[34px] px-2.5 bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-[11px] rounded-lg cursor-pointer"
+                                    >
+                                      Corrigir: Pago Pix
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* TABELA POR MATERIAL: ENTROU × DEU BAIXA × TEM HOJE × GASTO × VENDA × LUCRO */}

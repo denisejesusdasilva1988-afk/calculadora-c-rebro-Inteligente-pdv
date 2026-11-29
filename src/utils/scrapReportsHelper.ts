@@ -57,6 +57,8 @@ export interface ReportPurchaseTicket {
   discountAmount?: number;
   totalPaid: number;
   paidNowAmount?: number;
+  paidNowMethodLabel?: string;
+  remainingToPay?: number;
   expectedPlantRevenue: number;
   netProfit: number;
   paymentStatus: string;
@@ -246,6 +248,11 @@ export interface CashCycleHealthSummary {
   collabCaderninhoAdded: number;
   caderninhoSettlementsPaid: number;
   cashPaidOut: number;
+  cashPaidImmediatePhysical: number;
+  pixPaidImmediate: number;
+  resaleCashOnlyReturned: number;
+  resalePixCardReturned: number;
+  expectedPhysicalDrawerCash: number;
   livePendingCaderninhoDebt: number;
   cycleUnpaidDebtEstimate: number;
   salesCount: number;
@@ -373,9 +380,88 @@ export interface ComputedRecyclingReport {
   netPeriodBalance: number; // Entrou em Vendas - Total Gasto Comprando (ou Pago Out)
   cashFlowBalance: number; // Entrou em Vendas - Dinheiro que saiu pagando (na hora + acertos)
   totalCombinedProfit: number; // Lucro nas vendas + Coletas Próprias 100% não vendidas/ou já somadas claramente
+  paidPurchasesOnly: {
+    count: number;
+    weightKg: number;
+    liters: number;
+    exactSubtotal: number;
+    roundingLoss: number;
+    discountSaved: number;
+    totalPaidOut: number;
+    paidImmediate: number;
+    paidCashImmediate: number;
+    paidPixImmediate: number;
+    caderninhoAdded: number;
+    projectedResaleValue: number;
+    projectedGrossProfitBeforeRounding: number;
+    projectedRealNetProfitAfterRounding: number;
+  };
+  ownDonationsOnly: {
+    count: number;
+    weightKg: number;
+    liters: number;
+    projectedResaleValue: number;
+  };
+  collaboratorAuditRows: CollaboratorAuditRow[];
+  auditAlerts: ShiftAuditAlert[];
   materialRows: MaterialReportRow[];
   buyerRows: ReportBuyerRow[];
   timeline: ReportTimelineItem[];
+}
+
+export interface CollaboratorAuditTicketItem {
+  name: string;
+  weightKg: number;
+  unitLabel: string;
+  unitPrice: number;
+  exactCost: number;
+}
+
+export interface CollaboratorAuditTicketLine {
+  id: string;
+  timestamp: string;
+  weightKg: number;
+  liters: number;
+  subtotal: number;
+  roundingLoss: number;
+  discountSaved: number;
+  couponTotal: number;
+  paidNow: number;
+  remainingCaderninho: number;
+  paymentStatus: string;
+  methodLabel: string;
+  itemsSummary: string;
+  detailedItems: CollaboratorAuditTicketItem[];
+}
+
+export interface CollaboratorAuditRow {
+  key: string;
+  collaboratorId?: string;
+  name: string;
+  isFounder: boolean;
+  ticketsCount: number;
+  weightKg: number;
+  liters: number;
+  exactSubtotal: number;
+  roundingLoss: number;
+  discountSaved: number;
+  couponTotal: number;
+  paidCash: number;
+  paidPix: number;
+  paidTotalNow: number;
+  addedCaderninho: number;
+  tickets: CollaboratorAuditTicketLine[];
+}
+
+export interface ShiftAuditAlert {
+  id: string;
+  severity: "warning" | "info" | "error";
+  kind: "rounding" | "caderninho_mismatch" | "duplicate_suspect" | "missing_sell_price";
+  title: string;
+  detail: string;
+  collaboratorId?: string;
+  ticketId?: string;
+  expectedBalance?: number;
 }
 
 export function computeRecyclingPeriodReport({
@@ -389,6 +475,7 @@ export function computeRecyclingPeriodReport({
   customDateKey,
   sectorFilter,
   sellPricePerKg,
+  minTimestampIso,
   now = new Date()
 }: {
   purchaseHistory: ReportPurchaseTicket[];
@@ -401,10 +488,13 @@ export function computeRecyclingPeriodReport({
   customDateKey: string;
   sectorFilter: ReportSectorFilter;
   sellPricePerKg: number;
+  minTimestampIso?: string;
   now?: Date;
 }): ComputedRecyclingReport {
   const todayKey = toLocalDateKey(now);
   const yesterdayKey = getOffsetDateKey(1, now);
+  const parsedMinMs = minTimestampIso ? Date.parse(minTimestampIso) : NaN;
+  const hasMinTimestampFilter = Number.isFinite(parsedMinMs) && parsedMinMs > 0;
 
   let periodLabel = "Hoje";
   if (period === "hoje") periodLabel = `Hoje (${formatDateKeyToPtBr(todayKey)})`;
@@ -414,6 +504,13 @@ export function computeRecyclingPeriodReport({
   else if (period === "tudo") periodLabel = "Acumulado Geral (Todo o Período)";
   else if (period === "data_especifica") {
     periodLabel = `Dia ${formatDateKeyToPtBr(customDateKey || todayKey)}`;
+  }
+
+  if (hasMinTimestampFilter) {
+    const startDt = new Date(parsedMinMs);
+    const startDateBr = startDt.toLocaleDateString("pt-BR");
+    const startTimeBr = startDt.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    periodLabel = `${periodLabel} · Novo Ciclo (Desde ${startDateBr} ${startTimeBr})`;
   }
 
   const activeDateSet = new Set<string>();
@@ -433,8 +530,14 @@ export function computeRecyclingPeriodReport({
     return sectorFilter === "ferro_velho" ? Boolean(isScrap) : !isScrap;
   };
 
+  const passesMinCycleStart = (timestamp?: string, fallbackId?: string) => {
+    if (!hasMinTimestampFilter) return true;
+    return parseRecordTimestampMs(timestamp, fallbackId) >= parsedMinMs;
+  };
+
   const filteredPurchases = activePurchasesAll.filter((t) => {
     if (!matchesSectorTicket(t.isScrapPurchase)) return false;
+    if (!passesMinCycleStart(t.timestamp, t.id)) return false;
     const dk = parsePtBrDateKey(t.timestamp, t.id);
     return matchesReportPeriod(dk, period, customDateKey, now);
   });
@@ -443,6 +546,7 @@ export function computeRecyclingPeriodReport({
     sectorFilter === "vidros"
       ? []
       : activeSalesAll.filter((s) => {
+          if (!passesMinCycleStart(s.timestamp, s.id)) return false;
           const dk = parsePtBrDateKey(s.timestamp, s.id);
           return matchesReportPeriod(dk, period, customDateKey, now);
         });
@@ -451,6 +555,7 @@ export function computeRecyclingPeriodReport({
     sectorFilter === "ferro_velho"
       ? []
       : truckShipments.filter((sh) => {
+          if (!passesMinCycleStart(sh.timestamp, sh.id)) return false;
           const dk = parsePtBrDateKey(sh.timestamp, sh.id);
           return matchesReportPeriod(dk, period, customDateKey, now);
         });
@@ -459,6 +564,7 @@ export function computeRecyclingPeriodReport({
     if (sectorFilter !== "todos" && p.sector && p.sector !== "geral" && p.sector !== sectorFilter) {
       return false;
     }
+    if (!passesMinCycleStart(p.timestamp, p.id)) return false;
     const dk = parsePtBrDateKey(p.timestamp, p.id);
     return matchesReportPeriod(dk, period, customDateKey, now);
   });
@@ -527,6 +633,10 @@ export function computeRecyclingPeriodReport({
   let collabAddedCaderninho = 0;
   let roundingLossTotal = 0;
   let discountSavedTotal = 0;
+  let paidCashImmediate = 0;
+  let paidPixImmediate = 0;
+  let paidPurchasesProjectedResale = 0;
+  let paidPurchasesExactSubtotal = 0;
 
   let ownEntriesCount = 0;
   let ownEnteredKg = 0;
@@ -534,6 +644,39 @@ export function computeRecyclingPeriodReport({
   let ownGlassUnits = 0;
   let ownScrapUnits = 0;
   let own100PercentValue = 0;
+  let ownProjectedResaleValue = 0;
+
+  const collabAuditMap = new Map<string, CollaboratorAuditRow>();
+  const ensureCollabAudit = (
+    name: string,
+    collaboratorId: string | undefined,
+    isFounder: boolean
+  ): CollaboratorAuditRow => {
+    const cleanName = (name || "").trim() || (isFounder ? "Coleta Própria (Empresa)" : "Reciclador Avulso (Sem Nome)");
+    const key = collaboratorId ? `id:${collaboratorId}` : `name:${cleanName.toLowerCase()}`;
+    const existing = collabAuditMap.get(key);
+    if (existing) return existing;
+    const created: CollaboratorAuditRow = {
+      key,
+      collaboratorId,
+      name: cleanName,
+      isFounder,
+      ticketsCount: 0,
+      weightKg: 0,
+      liters: 0,
+      exactSubtotal: 0,
+      roundingLoss: 0,
+      discountSaved: 0,
+      couponTotal: 0,
+      paidCash: 0,
+      paidPix: 0,
+      paidTotalNow: 0,
+      addedCaderninho: 0,
+      tickets: []
+    };
+    collabAuditMap.set(key, created);
+    return created;
+  };
 
   const timeline: ReportTimelineItem[] = [];
 
@@ -559,6 +702,45 @@ export function computeRecyclingPeriodReport({
       enteredGlassUnits += tkUnits;
     }
 
+    // Calcula valor estimado de revenda dos itens desse cupom com base na tabela atual
+    let ticketEstimatedResale = 0;
+    if (isScrap) {
+      (tk.items || []).forEach((it) => {
+        const matchedMat =
+          (it.materialId && otherScrapMaterials.find((m) => m.id === it.materialId)) ||
+          otherScrapMaterials.find((m) => it.name.toLowerCase().includes(m.name.toLowerCase()));
+        const matSellP = Math.max(0, Number(matchedMat?.sellPricePerKg) || 0);
+        const itemKg = Math.max(0, Number(it.totalWeightKg) || 0);
+        if (matSellP > 0 && itemKg > 0) {
+          ticketEstimatedResale = roundCurrencyBrl(ticketEstimatedResale + itemKg * matSellP);
+        } else if (tk.isFounder) {
+          ticketEstimatedResale = roundCurrencyBrl(ticketEstimatedResale + Math.max(0, Number(it.costPaid) || 0));
+        }
+      });
+    } else {
+      ticketEstimatedResale = roundCurrencyBrl(tkKg * Math.max(0, sellPricePerKg || 0));
+    }
+
+    const detailedItems: CollaboratorAuditTicketItem[] = (tk.items || []).map((it) => {
+      const cleanItemName = it.name.replace(/\s*\(R\$\s*[\d.,]+\/(?:kg|L)\)/gi, "").trim();
+      const itemW = roundWeightKg(Number(it.totalWeightKg) || 0);
+      const itemCost = roundCurrencyBrl(Number(it.costPaid) || 0);
+      const unitLbl = it.unitLabel || "kg";
+      const unitP =
+        itemW > 0 && itemCost > 0
+          ? Number((itemCost / itemW).toFixed(2))
+          : 0;
+      return {
+        name: cleanItemName,
+        weightKg: itemW,
+        unitLabel: unitLbl,
+        unitPrice: unitP,
+        exactCost: itemCost
+      };
+    });
+
+    const itemsSummaryText = detailedItems.map((d) => d.name).join(" + ");
+
     if (tk.isFounder) {
       ownEntriesCount += 1;
       ownEnteredKg = roundWeightKg(ownEnteredKg + tkKg);
@@ -566,6 +748,32 @@ export function computeRecyclingPeriodReport({
       if (isScrap) ownScrapUnits += tkUnits;
       else ownGlassUnits += tkUnits;
       own100PercentValue = roundCurrencyBrl(own100PercentValue + effectiveVal);
+      ownProjectedResaleValue = roundCurrencyBrl(
+        ownProjectedResaleValue + (ticketEstimatedResale > 0 ? ticketEstimatedResale : effectiveVal)
+      );
+
+      const cRow = ensureCollabAudit(tk.collectorName, tk.collaboratorId, true);
+      cRow.ticketsCount += 1;
+      cRow.weightKg = roundWeightKg(cRow.weightKg + tkKg);
+      cRow.liters = roundWeightKg(cRow.liters + tkLiters);
+      cRow.exactSubtotal = roundCurrencyBrl(cRow.exactSubtotal + effectiveVal);
+      cRow.couponTotal = roundCurrencyBrl(cRow.couponTotal + effectiveVal);
+      cRow.tickets.push({
+        id: tk.id,
+        timestamp: tk.timestamp,
+        weightKg: tkKg,
+        liters: tkLiters,
+        subtotal: effectiveVal,
+        roundingLoss: 0,
+        discountSaved: 0,
+        couponTotal: effectiveVal,
+        paidNow: 0,
+        remainingCaderninho: 0,
+        paymentStatus: tk.paymentStatus,
+        methodLabel: "Coleta Própria (100%)",
+        itemsSummary: itemsSummaryText,
+        detailedItems
+      });
 
       timeline.push({
         id: tk.id,
@@ -574,7 +782,7 @@ export function computeRecyclingPeriodReport({
         kind: "entrada_propria",
         sector: isScrap ? "ferro_velho" : "vidros",
         title: `👑 Coleta Própria (100%): ${tk.collectorName}`,
-        subtitle: tk.items.map((i) => i.name.replace(/\s*\(R\$\s*[\d.,]+\/(?:kg|L)\)/gi, "").trim()).join(" + "),
+        subtitle: itemsSummaryText,
         weightKg: tkKg,
         liters: tkLiters,
         units: tkUnits,
@@ -595,14 +803,73 @@ export function computeRecyclingPeriodReport({
           : tk.paymentStatus === "pago_na_hora"
           ? paidVal
           : 0;
-      const caderninhoVal = Math.max(0, roundCurrencyBrl(paidVal - paidNowVal));
-      const bonusVal = Math.max(0, roundCurrencyBrl(Number(tk.bonusAmount) || 0));
+      const caderninhoVal =
+        tk.paymentStatus === "so_estoque" ? 0 : Math.max(0, roundCurrencyBrl(paidVal - paidNowVal));
       const discVal = Math.max(0, roundCurrencyBrl(Number(tk.discountAmount) || 0));
+      const itemsExactSum = roundCurrencyBrl(
+        detailedItems.reduce((s, d) => s + d.exactCost, 0)
+      );
+      const tkExactSub =
+        typeof tk.subtotalAmount === "number" && tk.subtotalAmount > 0
+          ? roundCurrencyBrl(tk.subtotalAmount)
+          : itemsExactSum > 0
+          ? itemsExactSum
+          : Math.max(0, roundCurrencyBrl(paidVal - Math.max(0, roundCurrencyBrl(Number(tk.bonusAmount) || 0)) + discVal));
+      const explicitBonus = Math.max(0, roundCurrencyBrl(Number(tk.bonusAmount) || 0));
+      const bonusVal =
+        explicitBonus > 0
+          ? explicitBonus
+          : Math.max(0, roundCurrencyBrl(paidVal + discVal - tkExactSub));
+      const isPixMethod = String(tk.paidNowMethodLabel || "").toLowerCase().includes("pix");
+
       roundingLossTotal = roundCurrencyBrl(roundingLossTotal + bonusVal);
       discountSavedTotal = roundCurrencyBrl(discountSavedTotal + discVal);
       collabSpentTotal = roundCurrencyBrl(collabSpentTotal + paidVal);
       collabPaidImmediate = roundCurrencyBrl(collabPaidImmediate + paidNowVal);
       collabAddedCaderninho = roundCurrencyBrl(collabAddedCaderninho + caderninhoVal);
+      paidPurchasesExactSubtotal = roundCurrencyBrl(paidPurchasesExactSubtotal + tkExactSub);
+      paidPurchasesProjectedResale = roundCurrencyBrl(paidPurchasesProjectedResale + ticketEstimatedResale);
+      if (isPixMethod) {
+        paidPixImmediate = roundCurrencyBrl(paidPixImmediate + paidNowVal);
+      } else {
+        paidCashImmediate = roundCurrencyBrl(paidCashImmediate + paidNowVal);
+      }
+
+      const cRow = ensureCollabAudit(tk.collectorName, tk.collaboratorId, false);
+      cRow.ticketsCount += 1;
+      cRow.weightKg = roundWeightKg(cRow.weightKg + tkKg);
+      cRow.liters = roundWeightKg(cRow.liters + tkLiters);
+      cRow.exactSubtotal = roundCurrencyBrl(cRow.exactSubtotal + tkExactSub);
+      cRow.roundingLoss = roundCurrencyBrl(cRow.roundingLoss + bonusVal);
+      cRow.discountSaved = roundCurrencyBrl(cRow.discountSaved + discVal);
+      cRow.couponTotal = roundCurrencyBrl(cRow.couponTotal + paidVal);
+      if (isPixMethod) cRow.paidPix = roundCurrencyBrl(cRow.paidPix + paidNowVal);
+      else cRow.paidCash = roundCurrencyBrl(cRow.paidCash + paidNowVal);
+      cRow.paidTotalNow = roundCurrencyBrl(cRow.paidTotalNow + paidNowVal);
+      cRow.addedCaderninho = roundCurrencyBrl(cRow.addedCaderninho + caderninhoVal);
+      cRow.tickets.push({
+        id: tk.id,
+        timestamp: tk.timestamp,
+        weightKg: tkKg,
+        liters: tkLiters,
+        subtotal: tkExactSub,
+        roundingLoss: bonusVal,
+        discountSaved: discVal,
+        couponTotal: paidVal,
+        paidNow: paidNowVal,
+        remainingCaderninho: caderninhoVal,
+        paymentStatus: tk.paymentStatus,
+        methodLabel:
+          paidNowVal > 0 && caderninhoVal > 0
+            ? `${tk.paidNowMethodLabel || "Dinheiro"} + Caderninho`
+            : paidNowVal > 0
+            ? tk.paidNowMethodLabel || "Dinheiro"
+            : tk.paymentStatus === "so_estoque"
+            ? "Só Estoque"
+            : "Caderninho",
+        itemsSummary: itemsSummaryText,
+        detailedItems
+      });
 
       timeline.push({
         id: tk.id,
@@ -615,9 +882,9 @@ export function computeRecyclingPeriodReport({
           paidNowVal > 0 && caderninhoVal > 0
             ? `Entrada R$ ${paidNowVal.toFixed(2).replace(".", ",")} + Resta R$ ${caderninhoVal.toFixed(2).replace(".", ",")}`
             : tk.paymentStatus === "pago_na_hora"
-            ? "Pago na hora"
+            ? `Pago na hora (${tk.paidNowMethodLabel || "Dinheiro"})`
             : "Caderninho"
-        } · ${tk.items.map((i) => i.name.replace(/\s*\(R\$\s*[\d.,]+\/(?:kg|L)\)/gi, "").trim()).join(" + ")}`,
+        } · ${itemsSummaryText}`,
         weightKg: tkKg,
         liters: tkLiters,
         units: tkUnits,
@@ -1007,6 +1274,75 @@ export function computeRecyclingPeriodReport({
     }))
     .sort((a, b) => b.totalRevenue - a.totalRevenue);
 
+  const collaboratorAuditRows = Array.from(collabAuditMap.values()).sort((a, b) => {
+    if (a.isFounder !== b.isFounder) return a.isFounder ? 1 : -1;
+    return b.couponTotal - a.couponTotal;
+  });
+
+  // Varredura automática de erros, arredondamentos e duplicidades no período
+  const auditAlerts: ShiftAuditAlert[] = [];
+  collaboratorAuditRows.forEach((c) => {
+    if (!c.isFounder && c.roundingLoss > 0) {
+      auditAlerts.push({
+        id: `alert_round_${c.key}`,
+        severity: "info",
+        kind: "rounding",
+        title: `Arredondamento em ${c.name}: +R$ ${formatBrl(c.roundingLoss)}`,
+        detail: `Na balança deu R$ ${formatBrl(c.exactSubtotal)} e foi pago R$ ${formatBrl(c.couponTotal)}. Diferença de R$ ${formatBrl(c.roundingLoss)} já descontada do seu Lucro Líquido.`
+      });
+    }
+    if (!c.isFounder && c.addedCaderninho > 0) {
+      auditAlerts.push({
+        id: `alert_cad_${c.key}`,
+        severity: "warning",
+        kind: "caderninho_mismatch",
+        title: `${c.name} tem R$ ${formatBrl(c.addedCaderninho)} marcado no Caderninho`,
+        detail: `Se você já pagou tudo na hora (ex: Dinheiro ou Pix), toque em "Marcar Pago" no cupom abaixo para zerar o Caderninho e abater do caixa.`
+      });
+    }
+    for (let i = 0; i < c.tickets.length; i += 1) {
+      for (let j = i + 1; j < c.tickets.length; j += 1) {
+        const t1 = c.tickets[i];
+        const t2 = c.tickets[j];
+        if (
+          Math.abs(t1.weightKg - t2.weightKg) < 0.002 &&
+          Math.abs(t1.couponTotal - t2.couponTotal) < 0.02 &&
+          Math.abs(parseRecordTimestampMs(t1.timestamp, t1.id) - parseRecordTimestampMs(t2.timestamp, t2.id)) <= 180000
+        ) {
+          auditAlerts.push({
+            id: `alert_dup_${t1.id}_${t2.id}`,
+            severity: "error",
+            kind: "duplicate_suspect",
+            title: `Possível cupom duplicado: ${c.name} (${formatWeightKgDetailed(t1.weightKg)} kg · R$ ${formatBrl(t1.couponTotal)})`,
+            detail: `Dois lançamentos iguais às ${t1.timestamp} e ${t2.timestamp}. Confira seus cupons impressos para não pagar 2x.`
+          });
+        }
+      }
+    }
+  });
+
+  if (sectorFilter !== "vidros") {
+    const missingSellMats = otherScrapMaterials.filter(
+      (m) => (Number(m.stockKg) || 0) > 0 && (Number(m.sellPricePerKg) || 0) <= 0
+    );
+    if (missingSellMats.length > 0) {
+      auditAlerts.push({
+        id: "alert_missing_sell_price",
+        severity: "warning",
+        kind: "missing_sell_price",
+        title: `${missingSellMats.length} material(is) no pátio sem preço de revenda configurado`,
+        detail: `Falta preço de revenda em: ${missingSellMats.map((m) => m.name).join(", ")}. Preencha na tabela de revenda para o cálculo de lucro ficar 100% exato.`
+      });
+    }
+  }
+
+  const paidPurchasesProjectedGrossProfit = Number(
+    (paidPurchasesProjectedResale - paidPurchasesExactSubtotal).toFixed(2)
+  );
+  const paidPurchasesProjectedRealNet = Number(
+    (paidPurchasesProjectedResale - collabSpentTotal).toFixed(2)
+  );
+
   return {
     period,
     periodLabel,
@@ -1070,6 +1406,30 @@ export function computeRecyclingPeriodReport({
     netPeriodBalance,
     cashFlowBalance,
     totalCombinedProfit,
+    paidPurchasesOnly: {
+      count: collabEntriesCount,
+      weightKg: collabEnteredKg,
+      liters: collabEnteredLiters,
+      exactSubtotal: paidPurchasesExactSubtotal,
+      roundingLoss: roundingLossTotal,
+      discountSaved: discountSavedTotal,
+      totalPaidOut: collabSpentTotal,
+      paidImmediate: collabPaidImmediate,
+      paidCashImmediate,
+      paidPixImmediate,
+      caderninhoAdded: collabAddedCaderninho,
+      projectedResaleValue: paidPurchasesProjectedResale,
+      projectedGrossProfitBeforeRounding: paidPurchasesProjectedGrossProfit,
+      projectedRealNetProfitAfterRounding: paidPurchasesProjectedRealNet
+    },
+    ownDonationsOnly: {
+      count: ownEntriesCount,
+      weightKg: ownEnteredKg,
+      liters: ownEnteredLiters,
+      projectedResaleValue: ownProjectedResaleValue > 0 ? ownProjectedResaleValue : own100PercentValue
+    },
+    collaboratorAuditRows,
+    auditAlerts,
     materialRows,
     buyerRows,
     timeline
@@ -1216,17 +1576,27 @@ export function computeCashCycleHealth({
   );
 
   let suprimentosTotal = 0;
+  let suprimentosCash = 0;
   let sangriasFiadoTotal = 0;
+  let sangriasCash = 0;
   cycleAdjustments.forEach((adj) => {
     const amt = Math.max(0, roundCurrencyBrl(Number(adj.amount) || 0));
-    if (adj.kind === "suprimento") suprimentosTotal = roundCurrencyBrl(suprimentosTotal + amt);
-    else sangriasFiadoTotal = roundCurrencyBrl(sangriasFiadoTotal + amt);
+    const isCashAdj = (adj.paymentMethod || "dinheiro") === "dinheiro";
+    if (adj.kind === "suprimento") {
+      suprimentosTotal = roundCurrencyBrl(suprimentosTotal + amt);
+      if (isCashAdj) suprimentosCash = roundCurrencyBrl(suprimentosCash + amt);
+    } else {
+      sangriasFiadoTotal = roundCurrencyBrl(sangriasFiadoTotal + amt);
+      if (isCashAdj) sangriasCash = roundCurrencyBrl(sangriasCash + amt);
+    }
   });
 
   let boughtKg = 0;
   let boughtLiters = 0;
   let collabSpentTotal = 0;
   let collabPaidImmediate = 0;
+  let cashPaidImmediatePhysical = 0;
+  let pixPaidImmediate = 0;
   let collabCaderninhoAdded = 0;
   let roundingLossTotal = 0;
   let own100Value = 0;
@@ -1253,17 +1623,27 @@ export function computeCashCycleHealth({
       paidNow = 0;
     }
     const addedDebt = t.paymentStatus === "so_estoque" ? 0 : Math.max(0, roundCurrencyBrl(totalVal - paidNow));
+    const isPixNow = String(t.paidNowMethodLabel || "").toLowerCase().includes("pix");
 
     if (t.paymentStatus !== "so_estoque") {
       collabSpentTotal = roundCurrencyBrl(collabSpentTotal + totalVal);
       roundingLossTotal = roundCurrencyBrl(roundingLossTotal + Math.max(0, roundCurrencyBrl(Number(t.bonusAmount) || 0)));
     }
     collabPaidImmediate = roundCurrencyBrl(collabPaidImmediate + paidNow);
+    if (isPixNow) pixPaidImmediate = roundCurrencyBrl(pixPaidImmediate + paidNow);
+    else cashPaidImmediatePhysical = roundCurrencyBrl(cashPaidImmediatePhysical + paidNow);
     collabCaderninhoAdded = roundCurrencyBrl(collabCaderninhoAdded + addedDebt);
   });
 
   const caderninhoSettlementsPaid = roundCurrencyBrl(
     activePayments.reduce((s, p) => s + Math.max(0, roundCurrencyBrl(Number(p.amountPaid) || 0)), 0)
+  );
+  const caderninhoCashSettlements = roundCurrencyBrl(
+    activePayments.reduce((s, p) => {
+      const m = String(p.methodLabel || "").toLowerCase();
+      if (m.includes("pix") && !m.includes("dinheiro")) return s;
+      return s + Math.max(0, roundCurrencyBrl(Number(p.amountPaid) || 0));
+    }, 0)
   );
   const cashPaidOut = roundCurrencyBrl(collabPaidImmediate + caderninhoSettlementsPaid);
 
@@ -1280,6 +1660,8 @@ export function computeCashCycleHealth({
   let soldKg = 0;
   let soldLiters = 0;
   let resaleCashReturned = 0;
+  let resaleCashOnlyReturned = 0;
+  let resalePixCardReturned = 0;
 
   activeSales.forEach((s) => {
     const w = roundWeightKg(Number(s.weightKg) || 0);
@@ -1290,14 +1672,30 @@ export function computeCashCycleHealth({
     });
     if (unit === "L") soldLiters = roundWeightKg(soldLiters + w);
     else soldKg = roundWeightKg(soldKg + w);
-    resaleCashReturned = roundCurrencyBrl(resaleCashReturned + Math.max(0, roundCurrencyBrl(Number(s.revenueReceived) || 0)));
+    const rev = Math.max(0, roundCurrencyBrl(Number(s.revenueReceived) || 0));
+    resaleCashReturned = roundCurrencyBrl(resaleCashReturned + rev);
+    if ((s.paymentMethod || "dinheiro") === "dinheiro") {
+      resaleCashOnlyReturned = roundCurrencyBrl(resaleCashOnlyReturned + rev);
+    } else {
+      resalePixCardReturned = roundCurrencyBrl(resalePixCardReturned + rev);
+    }
   });
 
   activeShipments.forEach((sh) => {
     soldKg = roundWeightKg(soldKg + (Number(sh.totalWeightKg) || 0));
-    resaleCashReturned = roundCurrencyBrl(resaleCashReturned + Math.max(0, roundCurrencyBrl(Number(sh.grossRevenueReceived) || 0)));
+    const rev = Math.max(0, roundCurrencyBrl(Number(sh.grossRevenueReceived) || 0));
+    resaleCashReturned = roundCurrencyBrl(resaleCashReturned + rev);
+    resaleCashOnlyReturned = roundCurrencyBrl(resaleCashOnlyReturned + rev);
   });
 
+  const expectedPhysicalDrawerCash = roundCurrencyBrl(
+    safeOpening +
+      suprimentosCash +
+      resaleCashOnlyReturned -
+      cashPaidImmediatePhysical -
+      caderninhoCashSettlements -
+      sangriasCash
+  );
   const cashInDrawerBeforeDebt = roundCurrencyBrl(
     safeOpening + suprimentosTotal + resaleCashReturned - cashPaidOut - sangriasFiadoTotal
   );
@@ -1380,6 +1778,11 @@ export function computeCashCycleHealth({
     collabCaderninhoAdded,
     caderninhoSettlementsPaid,
     cashPaidOut,
+    cashPaidImmediatePhysical,
+    pixPaidImmediate,
+    resaleCashOnlyReturned,
+    resalePixCardReturned,
+    expectedPhysicalDrawerCash,
     livePendingCaderninhoDebt,
     cycleUnpaidDebtEstimate,
     salesCount: activeSales.length + activeShipments.length,
@@ -1936,5 +2339,265 @@ export function computeFerroVelhoPdvOverview(now: Date = new Date()): FerroVelho
     cycleHealth
   };
 }
+
+export interface BagsProofLineInput {
+  materialName: string;
+  emoji: string;
+  unit: string;
+  grossKg: number;
+  bagsCount: number;
+  tareKg: number;
+  netKg: number;
+  buyPricePerKg: number;
+  sellPricePerKg: number;
+  buyCostTotal: number;
+  expectedReceiveTotal: number;
+}
+
+export function buildBagsScaleProofPayload({
+  buyerName,
+  storeName,
+  storeCnpj,
+  lines,
+  roundingLoss = 0
+}: {
+  buyerName: string;
+  storeName: string;
+  storeCnpj?: string;
+  lines: BagsProofLineInput[];
+  roundingLoss?: number;
+}): ThermalCanvasReceiptPayload {
+  let totalGross = 0;
+  let totalTare = 0;
+  let totalNet = 0;
+  let totalBuyCost = 0;
+  let totalReceive = 0;
+  let totalBags = 0;
+
+  const receiptLines: ThermalCanvasReceiptPayload["lines"] = lines.map((ln) => {
+    totalGross = roundWeightKg(totalGross + ln.grossKg);
+    totalTare = roundWeightKg(totalTare + ln.tareKg);
+    totalNet = roundWeightKg(totalNet + ln.netKg);
+    totalBuyCost = roundCurrencyBrl(totalBuyCost + ln.buyCostTotal);
+    totalReceive = roundCurrencyBrl(totalReceive + ln.expectedReceiveTotal);
+    totalBags += ln.bagsCount;
+
+    const lineProfit = Number((ln.expectedReceiveTotal - ln.buyCostTotal).toFixed(2));
+    return {
+      left: `${ln.materialName.toUpperCase().slice(0, 22)}`,
+      right: `R$ ${formatBrl(ln.expectedReceiveTotal)}`,
+      detail: `Bruto ${formatWeightKgDetailed(ln.grossKg)}${ln.unit} - Tara ${formatWeightKgDetailed(ln.tareKg)}${ln.unit} (${ln.bagsCount} bag) = LIQ ${formatWeightKgDetailed(ln.netKg)}${ln.unit} x R$ ${formatBrl(ln.sellPricePerKg)} | Pago: R$ ${formatBrl(ln.buyCostTotal)} | Lucro: +R$ ${formatBrl(lineProfit)}`,
+      bold: true
+    };
+  });
+
+  const grossProfit = Number((totalReceive - totalBuyCost).toFixed(2));
+  const netProfit = Number((grossProfit - Math.max(0, roundingLoss)).toFixed(2));
+
+  return {
+    title: "PROVA DE BALANCA & TARA",
+    subtitle: `CONFERENCIA ANTES DE REVENDER (${buyerName.toUpperCase()})`,
+    storeName: storeName || "FERRO VELHO & RECICLAGEM DW",
+    storeCnpj,
+    dateStr: new Date().toLocaleString("pt-BR"),
+    ticketId: `BAL-${toLocalDateKey(new Date()).replace(/-/g, "")}`,
+    collaboratorName: `DESTINO: ${buyerName.toUpperCase()}`,
+    statusLabel: "PROVA DE PESO & TARA",
+    extraMeta: [
+      `BRUTO MINHA BALANCA: ${formatWeightKgDetailed(totalGross)} KG (${totalBags} BAGS)`,
+      `DESCONTO TARA BAGS: -${formatWeightKgDetailed(totalTare)} KG`,
+      `PESO LIQUIDO REAL: ${formatWeightKgDetailed(totalNet)} KG`
+    ],
+    lines: receiptLines,
+    summaryLines: [
+      { label: "PESO BRUTO BALANCA:", value: `${formatWeightKgDetailed(totalGross)} KG`, bold: false },
+      { label: "(-) TARA DAS BAGS:", value: `-${formatWeightKgDetailed(totalTare)} KG`, bold: false },
+      { label: "(=) PESO LIQUIDO:", value: `${formatWeightKgDetailed(totalNet)} KG`, bold: true },
+      { label: "QUANTO PAGUEI PORTAO:", value: `R$ ${formatBrl(totalBuyCost)}`, bold: false },
+      { label: "LUCRO BRUTO PREVISTO:", value: `+R$ ${formatBrl(grossProfit)}`, bold: true },
+      ...(roundingLoss > 0
+        ? [
+            { label: "(-) ARREDONDAMENTOS:", value: `-R$ ${formatBrl(roundingLoss)}`, bold: false },
+            { label: "LUCRO LIQUIDO REAL:", value: `+R$ ${formatBrl(netProfit)}`, bold: true }
+          ]
+        : []),
+      { label: "TOTAL A RECEBER LA:", value: `R$ ${formatBrl(totalReceive)}`, big: true, bold: true }
+    ],
+    footerNote: "Prova de pesagem propria — Nao aceite erros na balanca!",
+    copies: 1
+  };
+}
+
+export function buildDetailedShiftAuditPayload({
+  report,
+  cashHealth,
+  storeName,
+  storeCnpj
+}: {
+  report: ComputedRecyclingReport;
+  cashHealth?: CashCycleHealthSummary;
+  storeName: string;
+  storeCnpj?: string;
+}): ThermalCanvasReceiptPayload {
+  const lines: ThermalCanvasReceiptPayload["lines"] = [];
+
+  report.collaboratorAuditRows.forEach((c) => {
+    lines.push({
+      left: `${c.isFounder ? "PROPRIA" : "COLAB"}: ${c.name.toUpperCase().slice(0, 20)}`,
+      right: c.isFounder ? "R$ 0,00" : `R$ ${formatBrl(c.couponTotal)}`,
+      detail: c.isFounder
+        ? `${c.ticketsCount}x coleta(s) | ${formatWeightKgDetailed(c.weightKg)}kg | 100% seu`
+        : `${c.ticketsCount}x | ${formatWeightKgDetailed(c.weightKg)}kg | Din R$ ${formatBrl(c.paidCash)} | Pix R$ ${formatBrl(c.paidPix)}${c.addedCaderninho > 0 ? ` | Cad R$ ${formatBrl(c.addedCaderninho)}` : ""}`,
+      bold: true
+    });
+
+    c.tickets.forEach((tk, idx) => {
+      const itemsLine = tk.detailedItems
+        .map(
+          (di) =>
+            `${formatWeightKgDetailed(di.weightKg)}${di.unitLabel} ${di.name.slice(0, 14)}${di.unitPrice > 0 ? ` x R$${formatBrl(di.unitPrice)}` : ""} = R$${formatBrl(di.exactCost)}`
+        )
+        .join(" | ");
+      lines.push({
+        left: `  Cupom #${idx + 1} (${formatWeightKgDetailed(tk.weightKg)}kg)`,
+        right: c.isFounder ? `Est R$${formatBrl(tk.subtotal)}` : `R$ ${formatBrl(tk.couponTotal)}`,
+        detail: `${itemsLine}${!c.isFounder ? ` || Balanca: R$${formatBrl(tk.subtotal)}${tk.roundingLoss > 0 ? ` + Arred: R$${formatBrl(tk.roundingLoss)}` : ""} | ${tk.methodLabel}` : ""}`,
+        bold: false
+      });
+    });
+  });
+
+  if (lines.length === 0) {
+    lines.push({
+      left: "SEM COMPRAS NO PERIODO",
+      right: "R$ 0,00",
+      detail: "Lance compras ou coletas para gerar a auditoria detalhada",
+      bold: false
+    });
+  }
+
+  const paid = report.paidPurchasesOnly;
+  const own = report.ownDonationsOnly;
+  const combinedResale = roundCurrencyBrl(paid.projectedResaleValue + own.projectedResaleValue);
+  const combinedNetProfit = roundCurrencyBrl(
+    paid.projectedRealNetProfitAfterRounding + own.projectedResaleValue
+  );
+
+  return {
+    title: "AUDITORIA DE COMPRAS & CAIXA",
+    subtitle: `DETALHADO POR CUPOM — ${report.periodLabel.toUpperCase()}`,
+    storeName: storeName || "FERRO VELHO & RECICLAGEM DW",
+    storeCnpj,
+    dateStr: new Date().toLocaleString("pt-BR"),
+    ticketId: `AUD-${report.todayKey.replace(/-/g, "")}`,
+    collaboratorName: `CONFERENCIA TURNO (${report.collaboratorAuditRows.length} PESSOAS)`,
+    statusLabel: "AUDITORIA DETALHADA",
+    extraMeta: [
+      `COMPRAS: ${paid.count} CUPONS (${formatWeightKgDetailed(paid.weightKg)} KG)`,
+      `DINHEIRO: R$ ${formatBrl(paid.paidCashImmediate)} | PIX: R$ ${formatBrl(paid.paidPixImmediate)}`,
+      ...(paid.caderninhoAdded > 0 ? [`CADERNINHO: R$ ${formatBrl(paid.caderninhoAdded)}`] : []),
+      ...(cashHealth
+        ? [`ABERTURA CAIXA: R$ ${formatBrl(cashHealth.openingFloat)} | GAVETA ESPERADA: R$ ${formatBrl(cashHealth.expectedPhysicalDrawerCash)}`]
+        : [])
+    ],
+    lines,
+    summaryLines: [
+      { label: "INVEST. EXATO BALANCA:", value: `R$ ${formatBrl(paid.exactSubtotal)}`, bold: false },
+      { label: "(+) ARREDONDADO / ACRES:", value: `+R$ ${formatBrl(paid.roundingLoss)}`, bold: false },
+      { label: "(=) TOTAL PAGO DINHEIRO:", value: `R$ ${formatBrl(paid.paidCashImmediate)}`, bold: true },
+      { label: "(=) TOTAL PAGO PIX:", value: `R$ ${formatBrl(paid.paidPixImmediate)}`, bold: true },
+      ...(paid.caderninhoAdded > 0
+        ? [{ label: "FICOU CADERNINHO:", value: `R$ ${formatBrl(paid.caderninhoAdded)}`, bold: false }]
+        : []),
+      { label: "PREVISTO REVENDA PATIO:", value: `R$ ${formatBrl(combinedResale)}`, bold: true },
+      { label: "LUCRO BRUTO (S/ ARRED.):", value: `${paid.projectedGrossProfitBeforeRounding >= 0 ? "+" : ""}R$ ${formatBrl(paid.projectedGrossProfitBeforeRounding)}`, bold: true },
+      { label: "LUCRO LIQUIDO REAL:", value: `${combinedNetProfit >= 0 ? "+" : ""}R$ ${formatBrl(combinedNetProfit)}`, big: true, bold: true },
+      ...(cashHealth
+        ? [
+            {
+              label: "ESPERADO NA GAVETA:",
+              value: `R$ ${formatBrl(cashHealth.expectedPhysicalDrawerCash)}`,
+              big: true,
+              bold: true
+            }
+          ]
+        : [])
+    ],
+    footerNote: "Auditoria completa — Conferencia de cupons, arredondamento e caixa",
+    copies: 1
+  };
+}
+
+export function buildDetailedShiftAuditWhatsAppText({
+  report,
+  cashHealth
+}: {
+  report: ComputedRecyclingReport;
+  cashHealth?: CashCycleHealthSummary;
+}): string {
+  const paid = report.paidPurchasesOnly;
+  const own = report.ownDonationsOnly;
+  const combinedResale = roundCurrencyBrl(paid.projectedResaleValue + own.projectedResaleValue);
+  const combinedNetProfit = roundCurrencyBrl(
+    paid.projectedRealNetProfitAfterRounding + own.projectedResaleValue
+  );
+
+  const lines: string[] = [
+    `🧾 *AUDITORIA DETALHADA DE COMPRAS & CAIXA*`,
+    `Período: *${report.periodLabel}*`,
+    ``
+  ];
+
+  report.collaboratorAuditRows.forEach((c) => {
+    lines.push(
+      `👤 *${c.name}* (${c.ticketsCount}x · ${formatWeightKgDetailed(c.weightKg)} kg)`
+    );
+    c.tickets.forEach((tk, idx) => {
+      lines.push(`  • *Cupom #${idx + 1}* (${tk.timestamp}) — Peso: *${formatWeightKgDetailed(tk.weightKg)} kg*`);
+      tk.detailedItems.forEach((di) => {
+        lines.push(
+          `    - ${formatWeightKgDetailed(di.weightKg)} ${di.unitLabel} ${di.name}${di.unitPrice > 0 ? ` × R$ ${formatBrl(di.unitPrice)}/${di.unitLabel}` : ""} = *R$ ${formatBrl(di.exactCost)}*`
+        );
+      });
+      if (c.isFounder) {
+        lines.push(`    -> Coleta Própria (100% seu) · Previsto: R$ ${formatBrl(tk.subtotal)}`);
+      } else {
+        lines.push(
+          `    -> Exato balança: R$ ${formatBrl(tk.subtotal)}${tk.roundingLoss > 0 ? ` + Acréscimo/Arredond.: *R$ ${formatBrl(tk.roundingLoss)}*` : ""} = *R$ ${formatBrl(tk.couponTotal)}* (${tk.methodLabel})`
+        );
+      }
+    });
+    lines.push(``);
+  });
+
+  lines.push(
+    `📊 *RESUMO DO TURNO (INVESTIMENTOS, BRUTO & LÍQUIDO):*`,
+    `• Peso Comprado (Caixa): *${formatWeightKgDetailed(paid.weightKg)} kg*${own.weightKg > 0 ? ` + Própria *${formatWeightKgDetailed(own.weightKg)} kg*` : ""}`,
+    `• Exato da Balança (s/ arredondar): *R$ ${formatBrl(paid.exactSubtotal)}*`,
+    `• Perda / Acréscimo Arredondado: *+R$ ${formatBrl(paid.roundingLoss)}*`,
+    `• Total Investido nas Compras: *R$ ${formatBrl(paid.totalPaidOut)}*`,
+    `  - Pago em Dinheiro: *R$ ${formatBrl(paid.paidCashImmediate)}*`,
+    `  - Pago em Pix: *R$ ${formatBrl(paid.paidPixImmediate)}*`,
+    ...(paid.caderninhoAdded > 0 ? [`  - Caderninho (A pagar): *R$ ${formatBrl(paid.caderninhoAdded)}*`] : []),
+    `• Previsto Revenda no Ferro Velho: *R$ ${formatBrl(combinedResale)}*`,
+    `• Lucro BRUTO (compras s/ arredondar): *${paid.projectedGrossProfitBeforeRounding >= 0 ? "+" : ""}R$ ${formatBrl(paid.projectedGrossProfitBeforeRounding)}*`,
+    `• Lucro LÍQUIDO REAL (c/ arredondamento + própria): *${combinedNetProfit >= 0 ? "+" : ""}R$ ${formatBrl(combinedNetProfit)}*`
+  );
+
+  if (cashHealth) {
+    lines.push(
+      ``,
+      `💵 *CONFERÊNCIA DA GAVETA (CAIXA):*`,
+      `• Abriu Caixa com: R$ ${formatBrl(cashHealth.openingFloat)}`,
+      ...(cashHealth.suprimentosTotal > 0 ? [`• Suprimentos (+): +R$ ${formatBrl(cashHealth.suprimentosTotal)}`] : []),
+      ...(cashHealth.sangriasFiadoTotal > 0 ? [`• Sangrias (−): −R$ ${formatBrl(cashHealth.sangriasFiadoTotal)}`] : []),
+      `• Esperado em Dinheiro Físico na Gaveta: *R$ ${formatBrl(cashHealth.expectedPhysicalDrawerCash)}*`
+    );
+  }
+
+  return lines.join("\n");
+}
+
+
 
 

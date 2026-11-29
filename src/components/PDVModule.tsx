@@ -1773,6 +1773,52 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
   });
   const [reportSelectedMonth, setReportSelectedMonth] = useState<number>(() => new Date().getMonth());
   const [reportSelectedYear, setReportSelectedYear] = useState<number>(() => new Date().getFullYear());
+  interface BiCycleArchiveEntry {
+    id: string;
+    startedAtIso: string;
+    closedAtIso: string;
+    closedAtLabel: string;
+    revenue: number;
+    inflow: number;
+    outflow: number;
+    netBalance: number;
+    salesCount: number;
+    txsCount: number;
+    note?: string;
+  }
+  const [biCycleStartIso, setBiCycleStartIso] = useState<string>(() => {
+    try {
+      return localStorage.getItem(`pdv_bi_cycle_start_${userId || "guest"}`) || "";
+    } catch {
+      return "";
+    }
+  });
+  const [biPastCycles, setBiPastCycles] = useState<BiCycleArchiveEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem(`pdv_bi_past_cycles_${userId || "guest"}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+      }
+    } catch {}
+    return [];
+  });
+  const [biScopeMode, setBiScopeMode] = useState<"ciclo_atual" | "historico_completo">("ciclo_atual");
+  const [showBiPastCyclesList, setShowBiPastCyclesList] = useState<boolean>(false);
+
+  useEffect(() => {
+    try {
+      const savedStart = localStorage.getItem(`pdv_bi_cycle_start_${userId || "guest"}`) || "";
+      setBiCycleStartIso(savedStart);
+      const rawCycles = localStorage.getItem(`pdv_bi_past_cycles_${userId || "guest"}`);
+      if (rawCycles) {
+        const parsed = JSON.parse(rawCycles);
+        setBiPastCycles(Array.isArray(parsed) ? parsed : []);
+      } else {
+        setBiPastCycles([]);
+      }
+    } catch {}
+  }, [userId]);
 
   // --- Cart System States ---
   // --- Cart System States & Dual Cart System (Cliente 1 / Fila A vs Cliente 2 / Fila B) ---
@@ -7310,23 +7356,170 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
     showNotification("Registro atualizado com sucesso! ✏️", "success");
   };
 
-  // --- Reset Entire register ---
+  // --- Reiniciar Ciclo de BI & Auditoria (O Recomeço Seguro — 100% do Estoque e Produtos Mantidos!) ---
+  const handleRestartPdvBiCycleKeepStock = () => {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const cycleStartMs = biCycleStartIso ? Date.parse(biCycleStartIso) : NaN;
+    const hasCycleStartMs = Number.isFinite(cycleStartMs) && cycleStartMs > 0;
+
+    const activeCycleTxs = transactions.filter(
+      (tx) => !tx.isDeleted && !tx.isArchived && (!hasCycleStartMs || tx.timestamp >= cycleStartMs)
+    );
+    let snapRevenue = 0;
+    let snapInflow = 0;
+    let snapOutflow = 0;
+    let snapSalesCount = 0;
+    activeCycleTxs.forEach((tx) => {
+      if (tx.type === "entrada") {
+        snapInflow += tx.amount;
+        if (tx.category === "venda") {
+          snapRevenue += tx.amount;
+          snapSalesCount += 1;
+        }
+      } else if (tx.type === "saida") {
+        snapOutflow += tx.amount;
+      }
+    });
+
+    requestCustomConfirm(
+      "Novo Ciclo BI & Auditoria — O Recomeço",
+      "Arquiva todas as vendas, compras e saídas anteriores com data no Histórico de Ciclos Passados e zera o BI, Auditoria e Caixa (R$ 0,00) para recomeçar limpo. 100% dos seus Produtos cadastrados e Estoques permanecem intactos!",
+      () => {
+        const archivedEntry: BiCycleArchiveEntry = {
+          id: `bi_cycle_${nowMs}`,
+          startedAtIso: hasCycleStartMs ? biCycleStartIso : new Date(nowMs).toISOString(),
+          closedAtIso: nowIso,
+          closedAtLabel: new Date(nowMs).toLocaleString("pt-BR"),
+          revenue: Number(snapRevenue.toFixed(2)),
+          inflow: Number(snapInflow.toFixed(2)),
+          outflow: Number(snapOutflow.toFixed(2)),
+          netBalance: Number((snapInflow - snapOutflow).toFixed(2)),
+          salesCount: snapSalesCount,
+          txsCount: activeCycleTxs.length,
+          note: "Recomeço Ciclo BI & Auditoria (Produtos & Estoques 100% mantidos)"
+        };
+
+        const nextPastCycles = [archivedEntry, ...biPastCycles].slice(0, 60);
+        setBiPastCycles(nextPastCycles);
+        setBiCycleStartIso(nowIso);
+        setBiScopeMode("ciclo_atual");
+        setShowBiPastCyclesList(true);
+
+        const archivedTxs = transactions.map((tx) =>
+          !tx.isArchived ? { ...tx, isArchived: true, archivedAt: nowMs } : tx
+        );
+        setTransactions(archivedTxs);
+        setInitialCash(0);
+        setTempInitialCash("0");
+
+        try {
+          localStorage.setItem(`pdv_bi_cycle_start_${userId || "guest"}`, nowIso);
+          localStorage.setItem(`pdv_bi_past_cycles_${userId || "guest"}`, JSON.stringify(nextPastCycles));
+        } catch {}
+
+        saveToLocalStorage(
+          archivedTxs,
+          0,
+          customProducts,
+          selectedNiche,
+          productOverrides,
+          customNiches,
+          productStockData,
+          ownerPin,
+          securityActive,
+          isCashRegisterOpen,
+          staffPins,
+          pdvPermissions
+        );
+        pushToCloud(
+          archivedTxs,
+          0,
+          customProducts,
+          productOverrides,
+          customNiches,
+          productStockData
+        );
+
+        logRiskAction(
+          "Novo Ciclo BI (Recomeço)",
+          `Ciclo anterior arquivado (${activeCycleTxs.length} lançamentos, Faturamento ${formatCurrency(snapRevenue)}). Produtos e estoques preservados 100%.`
+        );
+        showNotification(
+          "🌱 Novo Ciclo BI & Auditoria iniciado! Histórico anterior salvo com data e 100% dos seus Produtos e Estoques foram mantidos intactos!",
+          "success"
+        );
+      }
+    );
+  };
+
+  // --- Reset Sales & Cash ONLY (Never wipe registered products & stock implicitly!) ---
   const handleResetEntirePDV = () => {
-    executeOwnerOnlyAction("Zerar Todo o Caixa", () => {
+    executeOwnerOnlyAction("Zerar Vendas & Caixa", () => {
       requestCustomConfirm(
-        "Zerar Todo o Caixa",
-        "ATENÇÃO CRÍTICA: Deseja realmente ZERAR todos os dados deste caixa? Esta ação apagará todas as vendas, o fundo de caixa e produtos personalizados permanentemente!",
+        "Zerar Vendas & Caixa (Produtos e Estoques Mantidos)",
+        "Deseja zerar apenas os lançamentos de vendas/saídas e o fundo de caixa deste caixa? Seus produtos cadastrados, preços personalizados e estoques serão 100% PRESERVADOS!",
         () => {
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
           setTransactions([]);
           setInitialCash(0);
           setTempInitialCash("0");
-          setCustomProducts([]);
           setCart([]);
-          
-          saveToLocalStorage([], 0, [], selectedNiche);
-          pushToCloud([], 0, []);
-          logRiskAction("Zerar Sistema", "O sistema foi completely redefinido (limpeza geral de vendas, caixa e produtos personalizados).");
-          showNotification("PDV Completamente Reiniciado! 🧹🧼", "success");
+          setBiCycleStartIso(nowIso);
+          try {
+            localStorage.setItem(`pdv_bi_cycle_start_${userId || "guest"}`, nowIso);
+          } catch {}
+
+          saveToLocalStorage(
+            [],
+            0,
+            customProducts,
+            selectedNiche,
+            productOverrides,
+            customNiches,
+            productStockData,
+            ownerPin,
+            securityActive,
+            isCashRegisterOpen,
+            staffPins,
+            pdvPermissions
+          );
+          pushToCloud(
+            [],
+            0,
+            customProducts,
+            productOverrides,
+            customNiches,
+            productStockData
+          );
+          logRiskAction(
+            "Zerar Vendas e Caixa",
+            "Vendas e fundo de caixa zerados pelo proprietário mantendo 100% dos produtos e estoques cadastrados."
+          );
+          showNotification(
+            "Caixa e vendas zerados para recomeçar! 100% dos seus produtos e estoques cadastrados foram mantidos intactos. 🛡️✅",
+            "success"
+          );
+        }
+      );
+    }, "reset_pdv");
+  };
+
+  const handleWipeCustomProductsExplicitly = () => {
+    executeOwnerOnlyAction("Apagar Catálogo Personalizado", () => {
+      requestCustomConfirm(
+        "ATENÇÃO CRÍTICA: Apagar Produtos Cadastrados",
+        "Tem certeza absoluta que deseja APAGAR todos os produtos personalizados cadastrados manualmente nesta loja? Essa ação NÃO pode ser desfeita!",
+        () => {
+          setCustomProducts([]);
+          setScopedItem("pdv_custom_products", JSON.stringify([]), userId);
+          try {
+            localStorage.removeItem(`pdv_products_backup_${userId || "guest"}`);
+            localStorage.removeItem("pdv_products_master_backup");
+          } catch {}
+          logRiskAction("Apagar Produtos Personalizados", "O catálogo personalizado foi explicitamente apagado pelo proprietário.");
+          showNotification("Produtos personalizados removidos explicitamente.", "info");
         }
       );
     }, "reset_pdv");
@@ -11340,30 +11533,41 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
             <div className="p-4.5 bg-rose-950/15 border border-rose-500/20 rounded-2xl space-y-3.5 text-left mt-6">
               <div className="flex items-start gap-3.5">
                 <div className="p-2.5 bg-rose-500/10 text-rose-400 rounded-xl shrink-0 border border-rose-500/15">
-                  <ShieldAlert className="w-5 h-5 animate-pulse text-rose-400" />
+                  <ShieldAlert className="w-5 h-5 text-rose-400" />
                 </div>
                 <div className="space-y-1">
                   <h4 className="text-xs font-black uppercase text-rose-400 tracking-wider">
-                    ZONA DE PERIGO: ZERAR TODO O SISTEMA ⚠️🧼
+                    ZONA DE PERIGO: ZERAR VENDAS &amp; CAIXA (ESTOQUE PROTEGIDO 🛡️)
                   </h4>
-                  <p className="text-[10.5px] text-slate-350 leading-relaxed">
-                    Esta é uma ação crítica altamente perigosa. Redefine completamente as configurações do caixa, apaga todas as vendas, o fundo de caixa e produtos personalizados. Esta ação é irreversível e se aplica tanto ao armazenamento local quanto à nuvem!
+                  <p className="text-[10.5px] text-slate-300 leading-relaxed">
+                    O botão principal zera apenas as vendas/saídas e o fundo de caixa — <strong className="text-emerald-300">seus produtos cadastrados e quantidades de estoque ficam 100% protegidos</strong> para não perder semanas de cadastro. Para apagar produtos personalizados, use apenas a opção separada ao lado.
                   </p>
                 </div>
               </div>
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2.5 border-t border-rose-500/10">
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-2.5 pt-2.5 border-t border-rose-500/10">
                 <p className="text-[10px] text-rose-300 font-bold uppercase tracking-wider">
                   ⚠️ Ação restrita estritamente ao proprietário real com PIN
                 </p>
-                <button
-                  type="button"
-                  id="btn-owner-reset-pdv"
-                  onClick={handleResetEntirePDV}
-                  className="w-full sm:w-auto px-4.5 py-2 bg-rose-600 hover:bg-rose-500 text-white font-black text-[10.5px] uppercase tracking-wider rounded-xl transition-all active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-rose-950/35"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 text-white" />
-                  <span>Zerar Tudo (PIN do Proprietário)</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+                  <button
+                    type="button"
+                    id="btn-owner-wipe-custom-products"
+                    onClick={handleWipeCustomProductsExplicitly}
+                    className="w-full sm:w-auto min-h-[42px] px-3.5 py-2 bg-slate-950 hover:bg-rose-950/60 border border-rose-500/30 text-rose-300 font-bold text-[10px] uppercase tracking-wider rounded-xl transition-all active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Apagar Só Produtos Cad.</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-owner-reset-pdv"
+                    onClick={handleResetEntirePDV}
+                    className="w-full sm:w-auto min-h-[44px] px-4.5 py-2 bg-rose-600 hover:bg-rose-500 text-white font-black text-[10.5px] uppercase tracking-wider rounded-xl transition-all active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-rose-950/35"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-white" />
+                    <span>Zerar Vendas &amp; Caixa (Manter Estoque)</span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -11438,9 +11642,15 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
     weekEnd.setDate(weekStart.getDate() + 6);
     weekEnd.setHours(23, 59, 59, 999);
 
-    // 1. Filter transactions
+    // 1. Filter transactions (respecting Ciclo Atual vs Histórico Completo!)
+    const cycleStartMs = biCycleStartIso ? Date.parse(biCycleStartIso) : NaN;
+    const hasCycleStartMs = Number.isFinite(cycleStartMs) && cycleStartMs > 0;
     const filteredTxs = transactions.filter(tx => {
       if (tx.isDeleted) return false;
+      if (biScopeMode === "ciclo_atual") {
+        if (tx.isArchived) return false;
+        if (hasCycleStartMs && tx.timestamp < cycleStartMs) return false;
+      }
       
       const txDate = new Date(tx.timestamp);
       if (reportFilterType === "diario") {
@@ -11722,21 +11932,127 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              id="btn-bi-restart-cycle-keep-stock"
+              onClick={handleRestartPdvBiCycleKeepStock}
+              className="min-h-[44px] px-3.5 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[10px] uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-md shadow-emerald-500/20"
+              title="Zera o BI e Auditoria para recomeçar do zero mantendo 100% dos seus Produtos e Estoques intactos e arquivando as datas antigas!"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>🌱 Novo Ciclo BI (O Recomeço)</span>
+            </button>
+            <button
+              type="button"
               onClick={handleExportReportPDF}
-              className="px-3 py-2 bg-purple-600 hover:bg-purple-500 text-white font-black text-[9.5px] uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-md shadow-purple-500/15"
+              className="min-h-[44px] px-3 py-2 bg-purple-600 hover:bg-purple-500 text-white font-black text-[9.5px] uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-md shadow-purple-500/15"
             >
               <Download className="w-3.5 h-3.5" />
-              Salvar PDF 📄
+              <span>Salvar PDF 📄</span>
             </button>
             <button
               type="button"
               onClick={handleShareReportWhatsApp}
-              className="px-3 py-2 bg-emerald-550 hover:bg-emerald-500 text-slate-950 font-black text-[9.5px] uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-md"
+              className="min-h-[44px] px-3 py-2 bg-emerald-550 hover:bg-emerald-500 text-slate-950 font-black text-[9.5px] uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-md"
             >
               <Send className="w-3.5 h-3.5" />
-              WhatsApp 📲
+              <span>WhatsApp 📲</span>
             </button>
           </div>
+        </div>
+
+        {/* SCOPE SWITCHER: CICLO ATUAL (O RECOMEÇO) VS HISTÓRICO COMPLETO + CICLOS PASSADOS */}
+        <div className="bg-slate-900 border border-emerald-500/25 p-4 rounded-2xl space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <span className="text-[9px] font-black uppercase tracking-wider text-emerald-400 block">
+                🛡️ Proteção Total do Estoque &amp; Ciclos de BI
+              </span>
+              <p className="text-xs text-slate-300">
+                {biScopeMode === "ciclo_atual"
+                  ? hasCycleStartMs
+                    ? `Mostrando apenas o Ciclo Atual (Recomeço desde ${new Date(cycleStartMs).toLocaleString("pt-BR")}) — Produtos e Estoques 100% mantidos.`
+                    : "Mostrando o Ciclo Atual em aberto (vendas e saídas ativas do caixa)."
+                  : "Mostrando o Histórico Completo de todas as datas e ciclos já encerrados."}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 p-1 bg-slate-950 rounded-xl border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setBiScopeMode("ciclo_atual")}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-[10px] font-black uppercase cursor-pointer transition-colors ${
+                    biScopeMode === "ciclo_atual"
+                      ? "bg-emerald-500 text-slate-950"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  🌱 Ciclo Atual
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBiScopeMode("historico_completo")}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-[10px] font-black uppercase cursor-pointer transition-colors ${
+                    biScopeMode === "historico_completo"
+                      ? "bg-purple-600 text-white"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  📜 Histórico Completo
+                </button>
+              </div>
+              {biPastCycles.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowBiPastCyclesList((v) => !v)}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-white/15 text-amber-300 font-black text-[10px] uppercase cursor-pointer flex items-center gap-1.5"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>
+                    {showBiPastCyclesList
+                      ? "Ocultar Ciclos Passados"
+                      : `Ciclos Passados (${biPastCycles.length})`}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {showBiPastCyclesList && biPastCycles.length > 0 && (
+            <div className="pt-3 border-t border-white/10 grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {biPastCycles.slice(0, 12).map((cyc) => (
+                <div
+                  key={cyc.id}
+                  className="bg-slate-950 border border-white/10 rounded-xl p-3 space-y-1.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-amber-300 text-[11px]">
+                      Encerrado em {cyc.closedAtLabel}
+                    </span>
+                    <span className="text-[10px] font-bold text-emerald-300">
+                      ✅ Estoque mantido
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-[11px] font-mono tabular-nums pt-1 border-t border-white/5">
+                    <div>
+                      <span className="text-[9px] text-slate-400 block font-sans">Vendas</span>
+                      <strong className="text-emerald-400">{formatCurrency(cyc.revenue)}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[9px] text-slate-400 block font-sans">Saídas</span>
+                      <strong className="text-rose-400">-{formatCurrency(cyc.outflow)}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[9px] text-slate-400 block font-sans">Saldo Líq.</span>
+                      <strong className="text-white">{formatCurrency(cyc.netBalance)}</strong>
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-slate-400">
+                    {cyc.txsCount} lançamentos ({cyc.salesCount} vendas)
+                    {cyc.note ? ` · ${cyc.note}` : ""}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* PERIOD FILTERS BLOCK */}

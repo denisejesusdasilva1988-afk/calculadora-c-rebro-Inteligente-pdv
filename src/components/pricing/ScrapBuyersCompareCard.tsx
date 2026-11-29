@@ -6,9 +6,12 @@ import {
   Calculator,
   Check,
   Clock,
+  Download,
   Edit3,
   Plus,
+  Printer,
   Scale,
+  Share2,
   ShieldAlert,
   Trash2,
   TrendingUp,
@@ -22,18 +25,29 @@ import {
   roundWeightKg
 } from "../../utils/scrapHardwareHelper";
 import {
+  BagsProofLineInput,
+  buildBagsScaleProofPayload,
   ReportBuyerRow,
   ReportScrapMaterialItem,
   ScrapBuyerProfile
 } from "../../utils/scrapReportsHelper";
+import { ThermalCanvasReceiptPayload } from "../../utils/thermalPrinterHelper";
 
 interface ScrapBuyersCompareCardProps {
   materials: ReportScrapMaterialItem[];
   buyers: ScrapBuyerProfile[];
   buyerRows: ReportBuyerRow[];
   periodLabel: string;
+  storeName?: string;
+  storeCnpj?: string;
+  roundingLossTotal?: number;
+  isGeneratingFunPrint?: boolean;
   onSaveBuyers: (nextBuyers: ScrapBuyerProfile[]) => void;
   onOpenBatchSaleForBuyer: (buyerId?: string) => void;
+  onPrintProof57mm?: (payload: ThermalCanvasReceiptPayload) => void;
+  onDownloadProofPng?: (payload: ThermalCanvasReceiptPayload, dateTag: string) => void;
+  onShareProofFunPrint?: (payload: ThermalCanvasReceiptPayload, dateTag: string) => void;
+  onShareProofWhatsApp?: (text: string) => void;
 }
 
 export const ScrapBuyersCompareCard: React.FC<ScrapBuyersCompareCardProps> = ({
@@ -41,8 +55,16 @@ export const ScrapBuyersCompareCard: React.FC<ScrapBuyersCompareCardProps> = ({
   buyers,
   buyerRows,
   periodLabel,
+  storeName = "FERRO VELHO DW",
+  storeCnpj,
+  roundingLossTotal = 0,
+  isGeneratingFunPrint = false,
   onSaveBuyers,
-  onOpenBatchSaleForBuyer
+  onOpenBatchSaleForBuyer,
+  onPrintProof57mm,
+  onDownloadProofPng,
+  onShareProofFunPrint,
+  onShareProofWhatsApp
 }) => {
   const [simMode, setSimMode] = useState<"patio_atual" | "simulacao_manual">("patio_atual");
   const [simWeightsByMatId, setSimWeightsByMatId] = useState<Record<string, string>>({});
@@ -54,6 +76,39 @@ export const ScrapBuyersCompareCard: React.FC<ScrapBuyersCompareCardProps> = ({
   const [onlyFastPayFilter, setOnlyFastPayFilter] = useState<boolean>(false);
   const [confirmDeleteBuyerId, setConfirmDeleteBuyerId] = useState<string | null>(null);
   const [showAllMaterialsForPrice, setShowAllMaterialsForPrice] = useState<boolean>(false);
+  const [showBagsTarePanel, setShowBagsTarePanel] = useState<boolean>(false);
+  const [selectedProofBuyerId, setSelectedProofBuyerId] = useState<string>("base");
+  const [bagsDraftByMatId, setBagsDraftByMatId] = useState<
+    Record<string, { grossStr?: string; bagsCountStr?: string; tareTotalStr?: string }>
+  >(() => {
+    try {
+      const raw = localStorage.getItem("pdv_dw_bags_tare_draft_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    } catch {}
+    return {};
+  });
+
+  const updateBagDraft = (
+    matId: string,
+    patch: { grossStr?: string; bagsCountStr?: string; tareTotalStr?: string }
+  ) => {
+    setBagsDraftByMatId((prev) => {
+      const next = {
+        ...prev,
+        [matId]: {
+          ...(prev[matId] || {}),
+          ...patch
+        }
+      };
+      try {
+        localStorage.setItem("pdv_dw_bags_tare_draft_v1", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
 
   const activeEditingBuyer = useMemo(
     () => buyers.find((b) => b.id === editingBuyerId) || null,
@@ -125,6 +180,123 @@ export const ScrapBuyersCompareCard: React.FC<ScrapBuyersCompareCardProps> = ({
       lines
     };
   }, [materials, simMode, simWeightsByMatId]);
+
+  // Cálculos de Conferência de Bags (Peso Bruto na Minha Balança − Tara das Bags = Peso Líquido Real)
+  const bagsAssessment = useMemo(() => {
+    const selectedBuyerObj = buyers.find((b) => b.id === selectedProofBuyerId) || null;
+    const candidateMats =
+      batchAssessment.lines.length > 0
+        ? batchAssessment.lines.map((l) => l.material)
+        : materials.slice(0, 8);
+
+    let totalGrossKg = 0;
+    let totalTareKg = 0;
+    let totalNetKg = 0;
+    let totalBags = 0;
+    let totalBuyCost = 0;
+    let totalExpectedReceive = 0;
+
+    const proofLines: BagsProofLineInput[] = candidateMats
+      .map((m) => {
+        const draft = bagsDraftByMatId[m.id] || {};
+        const defaultGross = roundWeightKg(
+          simMode === "patio_atual"
+            ? Number(m.stockKg) || 0
+            : parseFloat((simWeightsByMatId[m.id] || "").replace(",", ".")) || 0
+        );
+        const grossKg =
+          draft.grossStr !== undefined && draft.grossStr !== ""
+            ? roundWeightKg(parseFloat(draft.grossStr.replace(",", ".")) || 0)
+            : defaultGross;
+        const bagsCount = Math.max(0, parseInt(draft.bagsCountStr || (grossKg > 0 ? "1" : "0"), 10) || 0);
+        const tareKg = roundWeightKg(parseFloat((draft.tareTotalStr || "").replace(",", ".")) || 0);
+        const netKg = Math.max(0, roundWeightKg(grossKg - tareKg));
+
+        if (grossKg <= 0 && tareKg <= 0) return null;
+
+        const unit = resolveScrapMaterialUnit(m);
+        const buyP = Math.max(0, Number(m.buyPricePerKg) || 0);
+        const customSell = selectedBuyerObj?.pricesByMaterialId?.[m.id];
+        const sellP =
+          typeof customSell === "number" && customSell > 0
+            ? customSell
+            : Math.max(0, Number(m.sellPricePerKg) || 0);
+        const buyCostTotal = roundCurrencyBrl(netKg * buyP);
+        const expectedReceiveTotal = roundCurrencyBrl(netKg * sellP);
+
+        totalGrossKg = roundWeightKg(totalGrossKg + grossKg);
+        totalTareKg = roundWeightKg(totalTareKg + tareKg);
+        totalNetKg = roundWeightKg(totalNetKg + netKg);
+        totalBags += bagsCount;
+        totalBuyCost = roundCurrencyBrl(totalBuyCost + buyCostTotal);
+        totalExpectedReceive = roundCurrencyBrl(totalExpectedReceive + expectedReceiveTotal);
+
+        return {
+          materialName: m.name,
+          emoji: m.emoji,
+          unit,
+          grossKg,
+          bagsCount,
+          tareKg,
+          netKg,
+          buyPricePerKg: buyP,
+          sellPricePerKg: sellP,
+          buyCostTotal,
+          expectedReceiveTotal,
+          materialId: m.id
+        };
+      })
+      .filter((x): x is BagsProofLineInput & { materialId: string } => Boolean(x));
+
+    const grossProfit = Number((totalExpectedReceive - totalBuyCost).toFixed(2));
+    const netProfitAfterRounding = Number((grossProfit - Math.max(0, roundingLossTotal)).toFixed(2));
+
+    return {
+      buyerLabel: selectedBuyerObj ? selectedBuyerObj.name : "Tabela Base do Pátio",
+      proofLines,
+      totalGrossKg,
+      totalTareKg,
+      totalNetKg,
+      totalBags,
+      totalBuyCost,
+      totalExpectedReceive,
+      grossProfit,
+      netProfitAfterRounding
+    };
+  }, [
+    buyers,
+    selectedProofBuyerId,
+    batchAssessment.lines,
+    materials,
+    bagsDraftByMatId,
+    simMode,
+    simWeightsByMatId,
+    roundingLossTotal
+  ]);
+
+  const buildBagsWhatsAppText = () => {
+    const header = [
+      `⚖️ *PROVA DE BALANÇA & TARA DE BAGS*`,
+      `Destino: *${bagsAssessment.buyerLabel}*`,
+      `Data: ${new Date().toLocaleString("pt-BR")}`,
+      ``
+    ];
+    const items = bagsAssessment.proofLines.map(
+      (ln) =>
+        `• ${ln.emoji} *${ln.materialName}*: Bruto ${formatWeightKgDetailed(ln.grossKg)} ${ln.unit} − Tara ${formatWeightKgDetailed(ln.tareKg)} ${ln.unit} (${ln.bagsCount} bag) = *Líquido ${formatWeightKgDetailed(ln.netKg)} ${ln.unit}* × R$ ${formatBrl(ln.sellPricePerKg)} = *R$ ${formatBrl(ln.expectedReceiveTotal)}*`
+    );
+    const footer = [
+      ``,
+      `📦 Peso Bruto Total: *${formatWeightKgDetailed(bagsAssessment.totalGrossKg)} kg* (${bagsAssessment.totalBags} bags)`,
+      `➖ Desconto Tara Bags: *−${formatWeightKgDetailed(bagsAssessment.totalTareKg)} kg*`,
+      `✅ *Peso Líquido Final:* *${formatWeightKgDetailed(bagsAssessment.totalNetKg)} kg*`,
+      `💵 *TOTAL A RECEBER LÁ:* *R$ ${formatBrl(bagsAssessment.totalExpectedReceive)}*`,
+      `📊 Lucro Bruto Previsto: *+R$ ${formatBrl(bagsAssessment.grossProfit)}*${
+        roundingLossTotal > 0 ? ` | Líquido (c/ arred.): *+R$ ${formatBrl(bagsAssessment.netProfitAfterRounding)}*` : ""
+      }`
+    ];
+    return [...header, ...items, ...footer].join("\n");
+  };
 
   // Compara cada Ferro Velho cadastrado para o lote atual
   const buyerComparisons = useMemo(() => {
@@ -438,6 +610,260 @@ export const ScrapBuyersCompareCard: React.FC<ScrapBuyersCompareCardProps> = ({
               {formatBrl(batchAssessment.defaultExpectedProfit)}
             </strong>
           </div>
+        </div>
+
+        {/* CONFERÊNCIA DE BAGS (BIG BAGS) & DESCONTO DE TARA + PROVA DA MINHA BALANÇA */}
+        <div className="p-3.5 bg-slate-950 rounded-2xl border border-cyan-500/35 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <strong className="text-sm font-black text-cyan-300 flex items-center gap-1.5">
+                <Scale className="w-4 h-4 shrink-0" />
+                <span>Conferência das Bags (Desconto de Tara) &amp; Prova da Minha Balança</span>
+              </strong>
+              <span className="text-[11px] text-slate-300 block mt-0.5">
+                Pese suas Bags cheias, desconte o peso dos sacos (Tara) e gere a notinha/foto de prova antes de ir no ferro velho para ninguém te passar a perna.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowBagsTarePanel((v) => !v)}
+              className={`min-h-[40px] px-3.5 py-1.5 rounded-xl font-black text-xs cursor-pointer whitespace-nowrap shrink-0 border ${
+                showBagsTarePanel
+                  ? "bg-cyan-400 text-slate-950 border-cyan-300"
+                  : "bg-slate-900 hover:bg-slate-800 text-cyan-300 border-cyan-500/40"
+              }`}
+            >
+              {showBagsTarePanel ? "Ocultar Pesagem de Bags" : "⚖️ Pesar Bags & Gerar Prova"}
+            </button>
+          </div>
+
+          {showBagsTarePanel && (
+            <div className="space-y-3 pt-2 border-t border-white/10">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-bold text-slate-300">Ferro Velho de Destino:</span>
+                  <select
+                    value={selectedProofBuyerId}
+                    onChange={(e) => setSelectedProofBuyerId(e.target.value)}
+                    className="min-h-[38px] bg-slate-900 border border-white/15 rounded-xl px-2.5 text-xs text-white font-bold outline-none"
+                  >
+                    <option value="base">Tabela Base do Pátio</option>
+                    {buyers.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        🏭 {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBagsDraftByMatId({});
+                    try {
+                      localStorage.removeItem("pdv_dw_bags_tare_draft_v1");
+                    } catch {}
+                  }}
+                  className="min-h-[36px] px-2.5 bg-slate-900 hover:bg-slate-800 text-slate-300 text-[11px] font-bold rounded-lg border border-white/10 cursor-pointer"
+                >
+                  Restaurar Pesos do Pátio
+                </button>
+              </div>
+
+              {bagsAssessment.proofLines.length === 0 ? (
+                <div className="p-4 bg-slate-900 rounded-xl text-xs text-slate-400 text-center">
+                  Nenhum material com peso para pesar nas Bags. Lance pesos no Pátio ou ative Simular Carga acima.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
+                  {bagsAssessment.proofLines.map((ln) => {
+                    const matId = (ln as BagsProofLineInput & { materialId: string }).materialId;
+                    const draft = bagsDraftByMatId[matId] || {};
+                    return (
+                      <div
+                        key={matId}
+                        className="p-3 bg-slate-900 rounded-xl border border-white/10 space-y-2 text-xs tabular-nums"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-black text-white text-sm">
+                            {ln.emoji} {ln.materialName}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-300">
+                            Pago: R$ {formatBrl(ln.buyPricePerKg)}/{ln.unit} · Revenda:{" "}
+                            <strong className="text-cyan-300">R$ {formatBrl(ln.sellPricePerKg)}/{ln.unit}</strong>
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          <label className="space-y-0.5 block">
+                            <span className="text-[10px] text-slate-400 block">Bruto na Balança ({ln.unit})</span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={draft.grossStr !== undefined ? draft.grossStr : String(ln.grossKg).replace(".", ",")}
+                              onChange={(e) => updateBagDraft(matId, { grossStr: e.target.value })}
+                              className="w-full min-h-[38px] bg-slate-950 border border-white/15 rounded-lg px-2 font-mono font-black text-white text-xs outline-none"
+                            />
+                          </label>
+
+                          <label className="space-y-0.5 block">
+                            <span className="text-[10px] text-slate-400 block">Qtd Bags / Sacos</span>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={draft.bagsCountStr !== undefined ? draft.bagsCountStr : String(ln.bagsCount)}
+                              onChange={(e) => updateBagDraft(matId, { bagsCountStr: e.target.value.replace(/\D/g, "") })}
+                              className="w-full min-h-[38px] bg-slate-950 border border-white/15 rounded-lg px-2 font-mono font-black text-white text-xs outline-none"
+                            />
+                          </label>
+
+                          <label className="space-y-0.5 block">
+                            <span className="text-[10px] text-amber-300 block">Desconto Tara Bags ({ln.unit})</span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={draft.tareTotalStr || ""}
+                              onChange={(e) => updateBagDraft(matId, { tareTotalStr: e.target.value })}
+                              placeholder="Ex: 1,500"
+                              className="w-full min-h-[38px] bg-slate-950 border border-amber-500/40 rounded-lg px-2 font-mono font-black text-amber-300 text-xs outline-none"
+                            />
+                          </label>
+
+                          <div className="p-2 bg-slate-950 rounded-lg border border-emerald-500/30 flex flex-col justify-center">
+                            <span className="text-[10px] text-emerald-300">Líquido × R$ Lá</span>
+                            <strong className="font-mono font-black text-emerald-300 text-xs">
+                              {formatWeightKgDetailed(ln.netKg)} {ln.unit} = R$ {formatBrl(ln.expectedReceiveTotal)}
+                            </strong>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1 text-[10.5px]">
+                          <span className="text-slate-400 mr-1">Tara rápida:</span>
+                          {[0, 0.5, 1, 1.5, 2].map((t) => (
+                            <button
+                              key={t}
+                              type="button"
+                              onClick={() => updateBagDraft(matId, { tareTotalStr: t === 0 ? "" : String(t).replace(".", ",") })}
+                              className="px-2 py-0.5 rounded bg-slate-950 hover:bg-amber-500 hover:text-slate-950 border border-white/10 text-amber-200 font-mono cursor-pointer"
+                            >
+                              {t === 0 ? "Sem Tara" : `-${t} kg`}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* RESUMO DA PROVA DE BAGS + BOTÕES DE IMPRIMIR / FUN PRINT / GALERIA */}
+              {bagsAssessment.proofLines.length > 0 && (
+                <div className="p-3 bg-slate-900 rounded-xl border border-emerald-500/35 space-y-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums">
+                    <div>
+                      <span className="text-[10px] text-slate-400 block">Bruto − Tara ({bagsAssessment.totalBags} bags)</span>
+                      <strong className="font-mono text-white">
+                        {formatWeightKgDetailed(bagsAssessment.totalGrossKg)} − {formatWeightKgDetailed(bagsAssessment.totalTareKg)} kg
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-cyan-300 block">Peso Líquido Final</span>
+                      <strong className="font-mono font-black text-cyan-300">
+                        {formatWeightKgDetailed(bagsAssessment.totalNetKg)} kg
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-emerald-300 block">Total a Receber Lá</span>
+                      <strong className="font-mono font-black text-emerald-300">
+                        R$ {formatBrl(bagsAssessment.totalExpectedReceive)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-amber-300 block">Lucro Previsto (Líq.)</span>
+                      <strong className={`font-mono font-black ${bagsAssessment.netProfitAfterRounding >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                        {bagsAssessment.netProfitAfterRounding >= 0 ? "+" : ""}R$ {formatBrl(bagsAssessment.netProfitAfterRounding)}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {onShareProofFunPrint && (
+                      <button
+                        type="button"
+                        disabled={isGeneratingFunPrint}
+                        onClick={() =>
+                          onShareProofFunPrint(
+                            buildBagsScaleProofPayload({
+                              buyerName: bagsAssessment.buyerLabel,
+                              storeName,
+                              storeCnpj,
+                              lines: bagsAssessment.proofLines,
+                              roundingLoss: roundingLossTotal
+                            }),
+                            `prova_bags_${new Date().toISOString().slice(0, 10)}`
+                          )
+                        }
+                        className="min-h-[40px] px-3 py-1.5 bg-pink-500 hover:bg-pink-400 text-white font-black text-xs rounded-xl cursor-pointer disabled:opacity-50"
+                      >
+                        🐱 Fun Print (Prova)
+                      </button>
+                    )}
+                    {onDownloadProofPng && (
+                      <button
+                        type="button"
+                        disabled={isGeneratingFunPrint}
+                        onClick={() =>
+                          onDownloadProofPng(
+                            buildBagsScaleProofPayload({
+                              buyerName: bagsAssessment.buyerLabel,
+                              storeName,
+                              storeCnpj,
+                              lines: bagsAssessment.proofLines,
+                              roundingLoss: roundingLossTotal
+                            }),
+                            `prova_bags_${new Date().toISOString().slice(0, 10)}`
+                          )
+                        }
+                        className="min-h-[40px] px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-cyan-300 font-black text-xs rounded-xl border border-cyan-500/40 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>🖼️ Salvar Prova (.JPG)</span>
+                      </button>
+                    )}
+                    {onPrintProof57mm && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onPrintProof57mm(
+                            buildBagsScaleProofPayload({
+                              buyerName: bagsAssessment.buyerLabel,
+                              storeName,
+                              storeCnpj,
+                              lines: bagsAssessment.proofLines,
+                              roundingLoss: roundingLossTotal
+                            })
+                          )
+                        }
+                        className="min-h-[40px] px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-white font-bold text-xs rounded-xl border border-white/15 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Imprimir 57mm</span>
+                      </button>
+                    )}
+                    {onShareProofWhatsApp && (
+                      <button
+                        type="button"
+                        onClick={() => onShareProofWhatsApp(buildBagsWhatsAppText())}
+                        className="min-h-[40px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-black text-xs rounded-xl flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>WhatsApp Prova</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* ESCUDO ANTI-PREJUÍZO: SIMULAÇÃO DE QUEDA DE PREÇO (-15%) + PREÇO MÁXIMO SEGURO */}

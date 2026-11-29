@@ -80,6 +80,7 @@ import { RecyclingReportsPanel } from "./RecyclingReportsPanel";
 import { ScrapQuickBuyPanel } from "./ScrapQuickBuyPanel";
 import { CarrocinhaConfirmedLine, CarrocinhaDailySaleModal } from "./CarrocinhaDailySaleModal";
 import {
+  computeCashCycleHealth,
   getDefaultCycleStartIso,
   RecyclingCashAdjustment,
   RecyclingCashCycleClosure,
@@ -2198,6 +2199,7 @@ export function GlassBarcodeScannerCart({
 
   const [showTruckDispatchModal, setShowTruckDispatchModal] = useState<boolean>(false);
   const [showZeroConfirmModal, setShowZeroConfirmModal] = useState<boolean>(false);
+  const [confirmWipeAllPhysicalStock, setConfirmWipeAllPhysicalStock] = useState<boolean>(false);
   const [showStrategicGuideModal, setShowStrategicGuideModal] = useState<boolean>(false);
   const [showVictorRules, setShowVictorRules] = useState<boolean>(false);
   const [showCheckoutModal, setShowCheckoutModal] = useState<boolean>(() => {
@@ -4172,12 +4174,14 @@ export function GlassBarcodeScannerCart({
     lines,
     buyerName: batchBuyer,
     paymentMethod,
-    originType
+    originType,
+    clearEntireYard
   }: {
     lines: CarrocinhaConfirmedLine[];
     buyerName: string;
     paymentMethod: "dinheiro" | "pix" | "cartao_debito" | "cartao_credito";
     originType: "compra" | "coleta_propria";
+    clearEntireYard?: boolean;
   }) => {
     if (!lines || lines.length === 0) return;
     const nowTs = new Date().toLocaleString("pt-BR");
@@ -4186,10 +4190,17 @@ export function GlassBarcodeScannerCart({
 
     markLocalYardMutation();
 
-    // 1. Deduzir todos os materiais vendidos do estoque atual
+    // 1. Deduzir todos os materiais vendidos do estoque atual (ou zerar todo o pátio se marcado)
     const lineByMatId = new Map(lines.map((l) => [l.material.id, l]));
     setOtherScrapMaterials((prev) =>
       prev.map((m) => {
+        if (clearEntireYard) {
+          return {
+            ...m,
+            stockKg: 0,
+            stockUnits: 0
+          };
+        }
         const soldLine = lineByMatId.get(m.id);
         if (!soldLine) return m;
         return {
@@ -4287,7 +4298,7 @@ export function GlassBarcodeScannerCart({
       if (totalBatchKg > 0) batchQtyParts.push(`-${formatWeightKgDetailed(totalBatchKg)} kg`);
       if (totalBatchLiters > 0) batchQtyParts.push(`-${formatWeightKgDetailed(totalBatchLiters)} L óleo`);
       showNotification(
-        `Baixa da Carrocinha salva! ${lines.length} material(is) · ${batchQtyParts.join(" + ")} · Entrou R$ ${formatBrl(totalBatchRevenue)} (Lucro: R$ ${formatBrl(totalBatchProfit)}) 🚚✅`,
+        `Baixa da Carrocinha salva! ${lines.length} material(is) · ${batchQtyParts.join(" + ")} · Entrou R$ ${formatBrl(totalBatchRevenue)} (Lucro: R$ ${formatBrl(totalBatchProfit)})${clearEntireYard ? " · Pátio zerado p/ recomeçar! 🧹" : ""} 🚚✅`,
         "success"
       );
     }
@@ -5667,7 +5678,70 @@ export function GlassBarcodeScannerCart({
     }
   };
 
-  // Zerar Todos os Testes e Começar do Zero com a Realidade do Pátio
+  // Novo Ciclo BI & Auditoria (O Recomeço Seguro — 100% do Estoque Físico e Colaboradores Mantidos!)
+  const handleRestartCleanBiCycleKeepStock = () => {
+    markLocalYardMutation();
+    const now = new Date();
+    const freshCycleIso = now.toISOString();
+    const currentSnapshot = computeCashCycleHealth({
+      openingFloat: cashCycleOpeningFloat,
+      cycleStartedAtIso: cashCycleStartedAtIso,
+      purchaseHistory,
+      paymentHistory,
+      scrapSalesHistory,
+      truckShipments,
+      collaborators,
+      otherScrapMaterials,
+      catalog,
+      sellPricePerKg,
+      cashAdjustments
+    });
+
+    const archivedClosure: RecyclingCashCycleClosure = {
+      id: `cycle_recomeço_${now.getTime()}`,
+      closedAtIso: freshCycleIso,
+      closedAtLabel: now.toLocaleString("pt-BR"),
+      cycleStartedAtIso: currentSnapshot.cycleStartedAtIso,
+      openingFloat: currentSnapshot.openingFloat,
+      suprimentosTotal: currentSnapshot.suprimentosTotal,
+      sangriasFiadoTotal: currentSnapshot.sangriasFiadoTotal,
+      resaleCashReturned: currentSnapshot.resaleCashReturned,
+      cashPaidOut: currentSnapshot.cashPaidOut,
+      collabSpentTotal: currentSnapshot.collabSpentTotal,
+      pendingDebtReserved: currentSnapshot.livePendingCaderninhoDebt,
+      cashInDrawerBeforeDebt: currentSnapshot.cashInDrawerBeforeDebt,
+      cashFreeAfterDebt: currentSnapshot.cashFreeAfterDebt,
+      realNetProfit: currentSnapshot.realNetProfit,
+      boughtKg: currentSnapshot.boughtKg,
+      boughtLiters: currentSnapshot.boughtLiters,
+      soldKg: currentSnapshot.soldKg,
+      soldLiters: currentSnapshot.soldLiters,
+      notes: "Recomeço Ciclo BI & Auditoria (Estoque 100% mantido)"
+    };
+
+    setCashCycleClosings((prev) => [archivedClosure, ...prev.slice(0, 59)]);
+    setCashCycleStartedAtIso(freshCycleIso);
+    setCashCycleOpeningFloat(0);
+    setConfirmWipeAllPhysicalStock(false);
+    setShowZeroConfirmModal(false);
+
+    try {
+      localStorage.setItem("pdv_dw_recycling_cycle_start_v1", freshCycleIso);
+      localStorage.setItem("pdv_dw_recycling_opening_float_v1", "0");
+      localStorage.removeItem("pdv_dw_cash_drawer_counts_v1");
+      localStorage.removeItem("pdv_dw_bags_tare_draft_v1");
+      window.dispatchEvent(new CustomEvent("dw_glass_yard_updated"));
+    } catch {}
+
+    if (showNotification) {
+      showNotification(
+        "🌱 Novo Ciclo BI & Auditoria iniciado! O ciclo anterior foi guardado com data no Histórico e 100% do seu Estoque de Vidros, Ferro Velho e Colaboradores foi mantido intacto!",
+        "success"
+      );
+    }
+  };
+
+  // Zerar Todos os Testes e Começar do Zero com a Realidade do Pátio (INCLUINDO ESTOQUE FÍSICO)
   const handleResetAllToZeroReal = () => {
     markLocalYardMutation();
     // 1. Zera o estoque de vidros no pátio (mantendo garrafas e códigos cadastrados)
@@ -5692,14 +5766,20 @@ export function GlassBarcodeScannerCart({
     }));
     setCollaborators(zeroedCollaborators);
 
-    // 4. Zera históricos de compras de teste, acertos de teste, despachos, vendas sucata e outros materiais
+    // 4. Zera históricos de compras de teste, acertos de teste, despachos, vendas sucata, ciclo de caixa e outros materiais
     setPurchaseHistory([]);
     setPaymentHistory([]);
     setTruckShipments([]);
     setScrapSalesHistory([]);
+    setCashAdjustments([]);
+    setCashCycleClosings([]);
+    setCashCycleOpeningFloat(0);
+    const freshCycleIso = new Date().toISOString();
+    setCashCycleStartedAtIso(freshCycleIso);
     const zeroedOtherScrap = otherScrapMaterials.map((m) => ({ ...m, stockKg: 0, stockUnits: 0 }));
     setOtherScrapMaterials(zeroedOtherScrap);
 
+    setConfirmWipeAllPhysicalStock(false);
     setShowZeroConfirmModal(false);
     try {
       localStorage.setItem("pdv_dw_glass_catalog_v10", JSON.stringify(zeroedCatalog));
@@ -5711,6 +5791,12 @@ export function GlassBarcodeScannerCart({
       localStorage.removeItem("pdv_dw_collaborator_payments_v3");
       localStorage.removeItem("pdv_dw_truck_shipments_v3");
       localStorage.removeItem("pdv_dw_scrap_sales_v1");
+      localStorage.removeItem("pdv_dw_recycling_cash_adjustments_v1");
+      localStorage.removeItem("pdv_dw_recycling_cycle_closings_v1");
+      localStorage.removeItem("pdv_dw_recycling_opening_float_v1");
+      localStorage.setItem("pdv_dw_recycling_cycle_start_v1", freshCycleIso);
+      localStorage.removeItem("pdv_dw_cash_drawer_counts_v1");
+      localStorage.removeItem("pdv_dw_bags_tare_draft_v1");
       window.dispatchEvent(new CustomEvent("dw_glass_zero_yard_from_child"));
       window.dispatchEvent(new CustomEvent("dw_glass_zero_yard"));
       window.dispatchEvent(new CustomEvent("dw_glass_catalog_updated", { detail: zeroedCatalog }));
@@ -5718,13 +5804,13 @@ export function GlassBarcodeScannerCart({
 
     if (showNotification) {
       showNotification(
-        "🧹 Tudo 100% zerado! Pátio (0 kg), Caderninho (R$ 0,00), Históricos e Outros Materiais limpos. Seus cadastros de garrafas e códigos foram mantidos!",
+        "🧹 Tudo 100% zerado! Pátio (0 kg), Caixa do Ciclo (R$ 0,00), Caderninho (R$ 0,00) e Históricos limpos. Seus preços e colaboradores foram mantidos para recomeçar!",
         "success"
       );
     }
   };
 
-  // Zerar APENAS o estoque do Ferro Velho (Outros Materiais), mantendo Vidros, Preços e Caderninho intactos
+  // Zerar APENAS o peso físico do Ferro Velho (Outros Materiais), mantendo Vidros, Histórico de Vendas, Preços e Caderninho intactos
   const handleZeroOnlyScrapStock = () => {
     markLocalYardMutation();
     const zeroedOtherScrap = otherScrapMaterials.map((m) => ({
@@ -5733,19 +5819,18 @@ export function GlassBarcodeScannerCart({
       stockUnits: 0
     }));
     setOtherScrapMaterials(zeroedOtherScrap);
-    setScrapSalesHistory([]);
     setShowZeroOnlyScrapConfirm(false);
+    setConfirmWipeAllPhysicalStock(false);
     setShowZeroConfirmModal(false);
 
     try {
       localStorage.setItem("pdv_dw_other_scrap_materials_v1", JSON.stringify(zeroedOtherScrap));
-      localStorage.removeItem("pdv_dw_scrap_sales_v1");
       window.dispatchEvent(new CustomEvent("dw_glass_yard_updated"));
     } catch {}
 
     if (showNotification) {
       showNotification(
-        "♻️ Estoque do Ferro Velho zerado para 0,000 kg! Seus vidros, preços de compra/revenda e caderninho foram mantidos.",
+        "♻️ Peso físico do Ferro Velho zerado para 0,000 kg! Seu estoque contado de Vidros, histórico de vendas, preços e caderninho foram mantidos.",
         "success"
       );
     }
@@ -14679,6 +14764,77 @@ export function GlassBarcodeScannerCart({
             const url = `https://wa.me/?text=${encodeURIComponent(text)}`;
             window.open(url, "_blank");
           }}
+          onFixTicketAsPaid={(ticketId, method) => {
+            const targetTicket = purchaseHistory.find((t) => t.id === ticketId);
+            if (
+              !targetTicket ||
+              targetTicket.isCancelled ||
+              targetTicket.isFounder ||
+              targetTicket.paymentStatus !== "pendente_caderninho"
+            ) {
+              return;
+            }
+            const fullPaid = roundCurrencyBrl(targetTicket.totalPaid || 0);
+            const prevPaidNow = roundCurrencyBrl(targetTicket.paidNowAmount || 0);
+            const deltaPaid = Math.max(0, roundCurrencyBrl(fullPaid - prevPaidNow));
+            const prevRemaining = Math.max(0, roundCurrencyBrl(targetTicket.remainingToPay ?? deltaPaid));
+            const methodLabel = method === "pix" ? "Pix" : "Dinheiro";
+
+            markLocalYardMutation();
+            setPurchaseHistory((prev) =>
+              prev.map((t) =>
+                t.id === ticketId
+                  ? {
+                      ...t,
+                      paymentStatus: "pago_na_hora",
+                      paidNowAmount: fullPaid,
+                      remainingToPay: 0,
+                      paidNowMethodLabel: methodLabel,
+                      remainingMethodLabel: undefined
+                    }
+                  : t
+              )
+            );
+            setCollaborators((prev) =>
+              prev.map((c) => {
+                if (c.isFounder) return c;
+                const matchesById = targetTicket.collaboratorId && c.id === targetTicket.collaboratorId;
+                const matchesByName =
+                  !targetTicket.collaboratorId &&
+                  c.name.trim().toLowerCase() === targetTicket.collectorName.trim().toLowerCase();
+                if (!matchesById && !matchesByName) return c;
+                const nextPaid = roundCurrencyBrl((c.totalPaid || 0) + deltaPaid);
+                const nextPending = Math.max(0, roundCurrencyBrl((c.balancePending || 0) - prevRemaining));
+                return {
+                  ...c,
+                  totalPaid: nextPaid,
+                  balancePending: nextPending
+                };
+              })
+            );
+            if (syncToPdvCash && onSyncFinancialEventToPDV && deltaPaid > 0) {
+              onSyncFinancialEventToPDV({
+                id: `pdv_fv_fix_${ticketId}_${Date.now()}`,
+                type: "saida",
+                amount: deltaPaid,
+                description: `CORREÇÃO CADERNINHO -> PAGO (${methodLabel}): ${targetTicket.collectorName}`,
+                paymentMethod: method,
+                category: "despesa",
+                clientName: targetTicket.collectorName
+              });
+            }
+            if (showNotification) {
+              showNotification(
+                `Cupom de ${targetTicket.collectorName} corrigido para Pago na Hora (${methodLabel} · R$ ${formatBrl(fullPaid)}) e retirado do Caderninho! ✅`,
+                "success"
+              );
+            }
+          }}
+          onOpenZeroYardModal={() => {
+            setConfirmWipeAllPhysicalStock(false);
+            setShowZeroConfirmModal(true);
+          }}
+          onRestartBiCycleKeepStock={handleRestartCleanBiCycleKeepStock}
         />
       )}
 
@@ -16131,50 +16287,101 @@ export function GlassBarcodeScannerCart({
       )}
 
       {/* ========================================================= */}
-      {/* MODAL: CONFIRMAR ZERAR TESTES                             */}
+      {/* MODAL: PROTEÇÃO DE ESTOQUE & OPÇÕES DE RECOMEÇO / ZERAR   */}
       {/* ========================================================= */}
       {showZeroConfirmModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-rose-500/40 rounded-3xl p-6 max-w-md w-full space-y-4 shadow-2xl text-left">
+          <div className="bg-slate-900 border border-emerald-500/40 rounded-3xl p-5 sm:p-6 max-w-lg w-full space-y-4 shadow-2xl text-left">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div className="flex items-center gap-2">
-                <Eraser className="w-5 h-5 text-rose-400" />
-                <h3 className="text-base font-black text-white">Zerar Dados de Teste</h3>
+                <Eraser className="w-5 h-5 text-emerald-400" />
+                <h3 className="text-base font-black text-white">Recomeçar Ciclo ou Zerar Pátio</h3>
               </div>
               <button
                 type="button"
-                onClick={() => setShowZeroConfirmModal(false)}
-                className="text-slate-400 hover:text-white"
+                onClick={() => {
+                  setConfirmWipeAllPhysicalStock(false);
+                  setShowZeroConfirmModal(false);
+                }}
+                className="text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Escolha o que deseja zerar abaixo: você pode zerar <strong>apenas o estoque do Ferro Velho (0 kg)</strong> mantendo os vidros, ou zerar <strong>todos os dados de teste</strong> (vidros, ferro velho, pastas e caderninho). Seus cadastros de garrafas, preços e colaboradores serão mantidos!
-            </p>
+            <div className="space-y-3">
+              {/* OPÇÃO 1 RECOMENDADA: RECOMEÇAR BI & AUDITORIA MANTENDO 100% DO ESTOQUE */}
+              <div className="p-3.5 rounded-2xl bg-emerald-950/40 border-2 border-emerald-400/50 space-y-2.5">
+                <div className="space-y-1">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-emerald-300 block">
+                    Recomendado (Segurança Total para o seu Estoque)
+                  </span>
+                  <h4 className="text-sm font-black text-white">
+                    🌱 Novo Ciclo BI &amp; Auditoria — O Recomeço
+                  </h4>
+                  <p className="text-xs text-slate-200 leading-relaxed">
+                    Arquiva o ciclo atual com data no Histórico e zera apenas as contas de BI, Auditoria e Caixa do turno para recomeçar do zero —{" "}
+                    <strong className="text-emerald-300">mantém 100% intacto o seu Estoque contado do Pátio de Vidros</strong>, materiais do Ferro Velho e colaboradores!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRestartCleanBiCycleKeepStock}
+                  className="w-full min-h-[46px] px-4 py-2.5 bg-gradient-to-r from-emerald-400 to-cyan-400 hover:from-emerald-300 hover:to-cyan-300 active:scale-[0.98] text-slate-950 font-black text-xs uppercase rounded-xl transition-all shadow-lg cursor-pointer touch-manipulation"
+                >
+                  🌱 Iniciar Novo Ciclo BI (Manter 100% do Estoque!)
+                </button>
+              </div>
 
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2 border-t border-white/10">
+              {/* OPÇÃO 2: ZERAR APENAS PESO DO FERRO VELHO (MANTÉM VIDROS) */}
+              <div className="p-3 rounded-2xl bg-slate-950 border border-amber-500/35 space-y-2">
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Esvaziou as bags do Ferro Velho? Zere <strong className="text-amber-300">somente os kg do Ferro Velho</strong> — seu estoque contado do Pátio de Vidros e o histórico de vendas ficam intactos.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleZeroOnlyScrapStock}
+                  className="w-full min-h-[44px] px-4 py-2 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-black text-xs uppercase rounded-xl transition-all cursor-pointer touch-manipulation"
+                >
+                  ♻️ Zerar Só Peso do Ferro Velho (0 kg) — Mantém Vidros
+                </button>
+              </div>
+
+              {/* OPÇÃO 3: ZONA DE PERIGO PROTEGIDA POR CHECKBOX */}
+              <div className="p-3 rounded-2xl bg-rose-950/30 border border-rose-500/35 space-y-2.5">
+                <p className="text-[11px] font-bold text-rose-200 leading-relaxed">
+                  ⚠️ Zona Crítica: apaga também toda a contagem física de garrafas do Pátio de Vidros, histórico e saldos do Caderninho.
+                </p>
+                <label className="flex items-start gap-2.5 text-xs text-slate-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={confirmWipeAllPhysicalStock}
+                    onChange={(e) => setConfirmWipeAllPhysicalStock(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-rose-500 rounded cursor-pointer shrink-0"
+                  />
+                  <span>Confirmo que quero apagar também a contagem física do Pátio de Vidros</span>
+                </label>
+                <button
+                  type="button"
+                  disabled={!confirmWipeAllPhysicalStock}
+                  onClick={handleResetAllToZeroReal}
+                  className="w-full min-h-[44px] px-4 py-2 bg-rose-600 hover:bg-rose-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed active:scale-95 text-white font-black text-xs uppercase rounded-xl transition-all cursor-pointer touch-manipulation"
+                >
+                  ⚠️ Limpeza Total de Fábrica (Apaga Pátio de Vidros)
+                </button>
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-1 border-t border-white/10">
               <button
                 type="button"
-                onClick={() => setShowZeroConfirmModal(false)}
-                className="min-h-[44px] px-4 py-2 bg-slate-950 hover:bg-slate-800 active:scale-95 text-slate-300 text-xs font-bold rounded-xl border border-white/10 cursor-pointer touch-manipulation select-none"
+                onClick={() => {
+                  setConfirmWipeAllPhysicalStock(false);
+                  setShowZeroConfirmModal(false);
+                }}
+                className="min-h-[44px] px-5 py-2 bg-slate-950 hover:bg-slate-800 active:scale-95 text-slate-300 text-xs font-bold rounded-xl border border-white/10 cursor-pointer touch-manipulation select-none"
               >
-                Voltar
-              </button>
-              <button
-                type="button"
-                onClick={handleZeroOnlyScrapStock}
-                className="min-h-[44px] px-4 py-2 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-black text-xs uppercase rounded-xl transition-all cursor-pointer touch-manipulation select-none"
-              >
-                Só Ferro Velho (0 kg) ♻️
-              </button>
-              <button
-                type="button"
-                onClick={handleResetAllToZeroReal}
-                className="min-h-[48px] px-5 py-2 bg-rose-600 hover:bg-rose-500 active:scale-95 text-white font-black text-xs uppercase rounded-xl transition-all shadow-md cursor-pointer touch-manipulation select-none"
-              >
-                Zerar Tudo 🧹
+                Voltar sem Alterar Nada
               </button>
             </div>
           </div>
