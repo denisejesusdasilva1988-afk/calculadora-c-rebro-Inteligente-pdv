@@ -110,7 +110,8 @@ import {
   Wine,
   BookOpen,
   Focus,
-  ZoomIn
+  ZoomIn,
+  Image as ImageIcon
 } from "lucide-react";
 import { jsPDF } from "jspdf";
 import { doc, getDoc, setDoc, serverTimestamp, collection, addDoc, getDocs, query, where, limit, onSnapshot } from "firebase/firestore";
@@ -149,8 +150,10 @@ import {
   isBluetoothPrintSupported,
   printViaBluetoothEscPos,
   buildPdvTransactionThermalPayload,
+  ThermalCanvasReceiptPayload,
   generateMiniPrint57mmPngBlob,
-  downloadReceiptPngDirect
+  downloadReceiptPngDirect,
+  shareOrDownloadReceiptPng
 } from "../utils/thermalPrinterHelper";
 import { cleanUndefinedForFirestore } from "../utils/cleanFirestore";
 import {
@@ -3063,6 +3066,14 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
   const [printerProgress, setPrinterProgress] = useState(0);
   const [btPrintStatusText, setBtPrintStatusText] = useState<string>("");
   const [showReceiptQrCode, setShowReceiptQrCode] = useState(false);
+  const [isGeneratingBalanceImg, setIsGeneratingBalanceImg] = useState(false);
+  const [pdvBalanceImageModal, setPdvBalanceImageModal] = useState<{
+    url: string;
+    jpgBlob: Blob;
+    pngBlob: Blob;
+    filenameBase: string;
+    title: string;
+  } | null>(null);
 
   const applySavedPrinterConfig = useCallback((nextCfg: PrinterConfig) => {
     setPrinterConfig(nextCfg);
@@ -8655,6 +8666,125 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
     }
   };
 
+  // --- Build 57mm Thermal Canvas Payload for PDV Balanço (Fun Print / iBleem / Galeria JPG) ---
+  const buildPdvBalanceThermalPayload = (): ThermalCanvasReceiptPayload => {
+    const cfg = loadPrinterConfig();
+    const resolvedStore = (storeCustomName || cfg.storeName || storeName || "PDV CÉREBRO").trim();
+    const resolvedCnpj = (storeCustomCnpjCpf || cfg.storeCnpjCpf || storeCnpjCpf || "").trim();
+    const profitStats = getDailyProfitStats();
+
+    const lines: ThermalCanvasReceiptPayload["lines"] = [
+      { left: "Abertura de Caixa", right: formatCurrency(initialCash) },
+      { left: "(+) Entradas Totais", right: `+${formatCurrency(stats.totalInflow)}`, bold: true },
+      { left: "(-) Saídas Totais", right: `-${formatCurrency(stats.totalOutflow)}`, bold: true },
+      { left: "Dinheiro (c/ Fundo)", right: formatCurrency(stats.currentDrawerCash), bold: true },
+      { left: "PIX Recebido", right: formatCurrency(stats.methods.pix) },
+      { left: "Cartão Débito", right: formatCurrency(stats.methods.cartao_debito) },
+      { left: "Cartão Crédito", right: formatCurrency(stats.methods.cartao_credito) },
+      {
+        left: `Vendas Hoje (${profitStats.salesCount}x)`,
+        right: formatCurrency(profitStats.faturamentoBruto),
+        bold: true
+      }
+    ];
+
+    filteredTransactions.slice(0, 12).forEach((tx) => {
+      const sign = tx.type === "entrada" ? "+" : "-";
+      lines.push({
+        left: `${tx.description.slice(0, 22)}`,
+        right: `${sign}${formatCurrency(tx.amount)}`,
+        detail: `${tx.date} • ${tx.paymentMethod.toUpperCase()}`
+      });
+    });
+
+    return {
+      title: "BALANÇO DE CAIXA DO DIA",
+      subtitle: "PDV Frente de Caixa & Fechamento",
+      storeName: resolvedStore,
+      storeCnpj: resolvedCnpj,
+      dateStr: new Date().toLocaleString("pt-BR"),
+      ticketId: `BAL-${new Date().toISOString().slice(0, 10)}`,
+      collaboratorName: "Fechamento Geral do Caixa",
+      statusLabel: "SALDO CONFERIDO",
+      extraMeta: [
+        `Segmento: ${selectedNiche.toUpperCase().replace(/_/g, " ")}`,
+        `Lançamentos filtrados: ${filteredTransactions.length}`
+      ],
+      lines,
+      summaryLines: [
+        { label: "SALDO LÍQUIDO CAIXA:", value: formatCurrency(stats.netBalance), bold: true, big: true },
+        { label: "DINHEIRO NA GAVETA:", value: formatCurrency(stats.currentDrawerCash), bold: true },
+        {
+          label: `LUCRO REAL (${profitStats.margemLucroPercent.toFixed(1)}%):`,
+          value: formatCurrency(profitStats.lucroLiquidoReal),
+          bold: true
+        }
+      ],
+      footerNote: "Conferência PDV Cérebro • Impresso 57mm",
+      copies: 1
+    };
+  };
+
+  const handleShareBalanceFunPrint = async () => {
+    setIsGeneratingBalanceImg(true);
+    try {
+      const payload = buildPdvBalanceThermalPayload();
+      const jpgBlob = await generateMiniPrint57mmPngBlob(payload, "image/jpeg");
+      const filename = `balanco_caixa_pdv_${new Date().toISOString().slice(0, 10)}.jpg`;
+      const res = await shareOrDownloadReceiptPng(jpgBlob, filename, "Balanço de Caixa PDV 57mm");
+      if (res === "shared") {
+        showNotification("Balanço enviado! Escolha Fun Print ou iBleem para imprimir. 🐱🖨️", "success");
+      } else {
+        const url = URL.createObjectURL(jpgBlob);
+        const pngBlob = await generateMiniPrint57mmPngBlob(payload, "image/png");
+        setPdvBalanceImageModal((prev) => {
+          if (prev?.url) URL.revokeObjectURL(prev.url);
+          return {
+            url,
+            jpgBlob,
+            pngBlob,
+            filenameBase: `balanco_caixa_pdv_${new Date().toISOString().slice(0, 10)}`,
+            title: "Balanço de Caixa PDV (57mm)"
+          };
+        });
+        showNotification("Foto (.JPG) salva para a Galeria! Segure o dedo na imagem ou abra no Fun Print. 🖼️🐱", "success");
+      }
+    } catch {
+      showNotification("Erro ao gerar imagem do balanço para Fun Print.", "error");
+    } finally {
+      setIsGeneratingBalanceImg(false);
+    }
+  };
+
+  const handleOpenBalanceGalleryImage = async () => {
+    setIsGeneratingBalanceImg(true);
+    try {
+      const payload = buildPdvBalanceThermalPayload();
+      const [jpgBlob, pngBlob] = await Promise.all([
+        generateMiniPrint57mmPngBlob(payload, "image/jpeg"),
+        generateMiniPrint57mmPngBlob(payload, "image/png")
+      ]);
+      const filenameBase = `balanco_caixa_pdv_${new Date().toISOString().slice(0, 10)}`;
+      downloadReceiptPngDirect(jpgBlob, `${filenameBase}_galeria.jpg`);
+      const url = URL.createObjectURL(jpgBlob);
+      setPdvBalanceImageModal((prev) => {
+        if (prev?.url) URL.revokeObjectURL(prev.url);
+        return {
+          url,
+          jpgBlob,
+          pngBlob,
+          filenameBase,
+          title: "Balanço de Caixa PDV (57mm)"
+        };
+      });
+      showNotification("Foto (.JPG) baixada para Galeria! Abra no Fun Print -> Imprimir Imagem. 🖼️📥", "success");
+    } catch {
+      showNotification("Erro ao gerar foto do balanço para Galeria.", "error");
+    } finally {
+      setIsGeneratingBalanceImg(false);
+    }
+  };
+
   // --- Share WhatsApp formatted profit summary text ---
   const handleShareDailyProfitWhatsApp = () => {
     const stats = getDailyProfitStats();
@@ -12728,6 +12858,29 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                 >
                   <Printer className="w-3.5 h-3.5 text-emerald-400" />
                   Imprimir Balanço 🖨️
+                </button>
+
+                <button 
+                  type="button"
+                  id="btn-share-balance-funprint"
+                  onClick={handleShareBalanceFunPrint}
+                  disabled={isGeneratingBalanceImg}
+                  className="px-3.5 py-1.5 bg-pink-500 hover:bg-pink-400 text-white font-black text-[9px] uppercase tracking-wider rounded-xl transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-sm"
+                  title="Enviar Balanço 57mm direto para o app Fun Print / iBleem"
+                >
+                  <span>🐱 Fun Print (Balanço)</span>
+                </button>
+
+                <button 
+                  type="button"
+                  id="btn-save-balance-gallery"
+                  onClick={handleOpenBalanceGalleryImage}
+                  disabled={isGeneratingBalanceImg}
+                  className="px-3.5 py-1.5 bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-[9px] uppercase tracking-wider rounded-xl transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  title="Salvar foto (.JPG) do Balanço na Galeria do celular para abrir no Fun Print"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>🖼️ Foto Galeria (.JPG)</span>
                 </button>
 
                 <button 
@@ -24781,7 +24934,7 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                     <span>Gerar PDF / Imprimir</span>
                   </button>
 
-                  {/* Baixar Imagem PNG Inteira (iBleem / Fun Print) */}
+                  {/* Enviar direto p/ Fun Print & Foto JPG para Galeria */}
                   <button
                     type="button"
                     onClick={async () => {
@@ -24794,18 +24947,52 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                           resolvedCnpj,
                           printerConfig.printTwoCopies ? 2 : 1
                         );
-                        const blob = await generateMiniPrint57mmPngBlob(payload);
+                        const jpgBlob = await generateMiniPrint57mmPngBlob(payload, "image/jpeg");
                         const shortId = receiptToShow.id.slice(-6).toUpperCase();
-                        downloadReceiptPngDirect(blob, `notinha_pdv_${shortId}_57mm.png`);
-                        showNotification(`Imagem inteira #${shortId} baixada! Abra no iBleem ou Fun Print -> Imprimir Imagem. 🖼️📥`, "success");
+                        const res = await shareOrDownloadReceiptPng(
+                          jpgBlob,
+                          `notinha_pdv_${shortId}_57mm.jpg`,
+                          `Notinha PDV #${shortId}`
+                        );
+                        showNotification(
+                          res === "shared"
+                            ? `Notinha #${shortId} enviada! Escolha Fun Print ou iBleem. 🐱🖨️`
+                            : `Foto (.JPG) #${shortId} salva para a Galeria! Abra no Fun Print. 🐱📥`,
+                          "success"
+                        );
                       } catch {
-                        showNotification("Erro ao gerar imagem PNG da notinha.", "error");
+                        showNotification("Erro ao enviar notinha para Fun Print.", "error");
                       }
                     }}
-                    className="col-span-2 bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black p-2.5 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all"
+                    className="bg-pink-500 hover:bg-pink-400 text-white font-black p-2.5 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all"
                   >
-                    <Download className="w-4 h-4" />
-                    <span>Baixar Imagem PNG Inteira (iBleem / Fun Print)</span>
+                    <span>🐱 Fun Print</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const resolvedStore = storeCustomName || storeName || "MEU ESTABELECIMENTO";
+                        const resolvedCnpj = storeCustomCnpjCpf || storeCnpjCpf || "";
+                        const payload = buildPdvTransactionThermalPayload(
+                          receiptToShow,
+                          resolvedStore,
+                          resolvedCnpj,
+                          printerConfig.printTwoCopies ? 2 : 1
+                        );
+                        const jpgBlob = await generateMiniPrint57mmPngBlob(payload, "image/jpeg");
+                        const shortId = receiptToShow.id.slice(-6).toUpperCase();
+                        downloadReceiptPngDirect(jpgBlob, `notinha_pdv_${shortId}_galeria.jpg`);
+                        showNotification(`Foto (.JPG) #${shortId} salva p/ Galeria! Abra no Fun Print -> Imprimir Imagem. 🖼️📥`, "success");
+                      } catch {
+                        showNotification("Erro ao gerar foto da notinha para Galeria.", "error");
+                      }
+                    }}
+                    className="bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black p-2.5 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all"
+                  >
+                    <ImageIcon className="w-4 h-4" />
+                    <span>🖼️ Foto Galeria (.JPG)</span>
                   </button>
 
                   {/* Share WhatsApp */}
@@ -25584,6 +25771,83 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
           </div>
         )}
       </AnimatePresence>
+
+      {/* MODAL: FOTO 57MM DO BALANÇO DO PDV PARA GALERIA & FUN PRINT */}
+      {pdvBalanceImageModal && (
+        <div
+          className="fixed inset-0 z-[120] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => {
+            if (pdvBalanceImageModal.url) URL.revokeObjectURL(pdvBalanceImageModal.url);
+            setPdvBalanceImageModal(null);
+          }}
+        >
+          <div
+            className="bg-slate-900 border-2 border-cyan-400/50 rounded-3xl p-4 sm:p-5 max-w-md w-full space-y-3 shadow-2xl my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-2.5">
+              <div className="min-w-0">
+                <span className="text-[10px] font-black uppercase text-cyan-300 block">
+                  🖼️ Foto 57mm — Galeria, Fun Print &amp; iBleem
+                </span>
+                <h3 className="text-sm sm:text-base font-black text-white truncate">
+                  {pdvBalanceImageModal.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (pdvBalanceImageModal.url) URL.revokeObjectURL(pdvBalanceImageModal.url);
+                  setPdvBalanceImageModal(null);
+                }}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-slate-800 text-slate-200 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-2.5 bg-emerald-950/50 border border-emerald-500/40 rounded-xl text-[11px] text-emerald-200 leading-relaxed">
+              💡 <strong>Dica rápida p/ Galeria:</strong> você pode <strong>segurar o dedo na imagem abaixo</strong> e tocar em <em>Salvar imagem</em> para cair direto na sua Galeria, ou usar o botão <strong>🐱 Enviar p/ Fun Print</strong>!
+            </div>
+
+            <div className="max-h-[48vh] overflow-y-auto rounded-2xl bg-slate-950 border border-white/15 p-3 flex justify-center">
+              <img
+                src={pdvBalanceImageModal.url}
+                alt={pdvBalanceImageModal.title}
+                className="w-full max-w-[300px] h-auto rounded-lg bg-white border-2 border-white shadow-xl"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  downloadReceiptPngDirect(pdvBalanceImageModal.jpgBlob, `${pdvBalanceImageModal.filenameBase}_galeria.jpg`);
+                  showNotification("Foto (.JPG) baixada! Procure na Galeria / Downloads para abrir no Fun Print. 🖼️📥", "success");
+                }}
+                className="min-h-[46px] px-3 py-2 bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-xs uppercase rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <ImageIcon className="w-4 h-4 shrink-0" />
+                <span>🖼️ Baixar Foto (.JPG)</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await shareOrDownloadReceiptPng(
+                    pdvBalanceImageModal.jpgBlob,
+                    `${pdvBalanceImageModal.filenameBase}.jpg`,
+                    pdvBalanceImageModal.title
+                  );
+                }}
+                className="min-h-[46px] px-3 py-2 bg-pink-500 hover:bg-pink-400 text-white font-black text-xs uppercase rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Share2 className="w-4 h-4 shrink-0" />
+                <span>🐱 Enviar p/ Fun Print</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* CENTRAL DE AJUDA, GUIAS PRÁTICOS E ASSISTENTE IA DO PDV */}
       <PDVHelpAssistant

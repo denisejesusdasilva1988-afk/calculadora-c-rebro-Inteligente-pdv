@@ -343,7 +343,7 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
               className="min-h-[44px] px-3.5 py-2 bg-slate-950 hover:bg-slate-800 text-cyan-300 font-bold text-xs rounded-xl border border-cyan-500/35 flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <Download className="w-4 h-4" />
-              <span>PNG Inteira</span>
+              <span>🖼️ Foto Galeria (.JPG)</span>
             </button>
 
             <button
@@ -841,7 +841,7 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
               🧾 Balanço do Caixa do Dia (Abertura, Lucro Real, Retiradas e Sobra)
             </strong>
             <span className="text-[11px] text-slate-400">
-              Baixe a notinha inteira em PNG ou envie direto para a mini impressora Fun Print / iBleem.
+              Salve a foto (.JPG) para aparecer na sua Galeria ou envie direto para a mini impressora Fun Print / iBleem.
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -860,7 +860,7 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
               className="min-h-[40px] px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-cyan-300 font-black text-xs rounded-xl border border-cyan-500/40 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Baixar PNG (Balanço)</span>
+              <span>🖼️ Foto Galeria (.JPG)</span>
             </button>
             <button
               type="button"
@@ -1078,7 +1078,7 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
                       className="min-h-[34px] px-2.5 bg-slate-950 hover:bg-slate-800 text-cyan-300 font-black text-[11px] rounded-lg border border-cyan-500/35 flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     >
                       <Download className="w-3 h-3" />
-                      <span>PNG</span>
+                      <span>Foto JPG</span>
                     </button>
                     <button
                       type="button"

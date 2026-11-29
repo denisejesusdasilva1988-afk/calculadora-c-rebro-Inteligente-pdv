@@ -37,7 +37,8 @@ import {
   printViaBluetoothEscPos,
   buildPdvTransactionThermalPayload,
   generateMiniPrint57mmPngBlob,
-  downloadReceiptPngDirect
+  downloadReceiptPngDirect,
+  shareOrDownloadReceiptPng
 } from "../utils/thermalPrinterHelper";
 
 export interface PDVPrinterConfigViewProps {
@@ -65,6 +66,11 @@ export function PDVPrinterConfigView({
   const [confirmingReset, setConfirmingReset] = useState(false);
   const [btStatusMsg, setBtStatusMsg] = useState("");
   const [isCompanyModalOpen, setIsCompanyModalOpen] = useState(false);
+  const [previewTestImage, setPreviewTestImage] = useState<{
+    url: string;
+    jpgBlob: Blob;
+    pngBlob: Blob;
+  } | null>(null);
 
   useEffect(() => {
     setLocalConfig(initialConfig);
@@ -132,39 +138,78 @@ export function PDVPrinterConfigView({
     );
   };
 
+  const buildPrinterTestPayload = () => {
+    const testTx = {
+      id: "TESTE_57MM",
+      type: "entrada" as const,
+      amount: 17.0,
+      description: "TESTE MINI IMPRESSORA 57MM",
+      paymentMethod: "dinheiro" as const,
+      category: "venda" as const,
+      date: new Date().toLocaleDateString("pt-BR") + " " + new Date().toLocaleTimeString("pt-BR"),
+      timestamp: Date.now(),
+      clientName: "CONSUMIDOR TESTE",
+      amountPaid: 20.0,
+      changeAmount: 3.0,
+      items: [
+        { name: "PAO FRANCES TRADICIONAL", price: 1.2, quantity: 5, unit: "un" },
+        { name: "REFRIGERANTE LATA 350ML", price: 5.5, quantity: 2, unit: "un" }
+      ]
+    };
+    return buildPdvTransactionThermalPayload(
+      testTx,
+      localConfig.storeName || "MEU ESTABELECIMENTO",
+      localConfig.storeCnpjCpf || "",
+      localConfig.printTwoCopies ? 2 : 1
+    );
+  };
+
   const handleDownloadPngTest = async () => {
     setIsGeneratingPngTest(true);
     try {
       savePrinterConfig(localConfig);
       onSaveConfig(localConfig);
-      const testTx = {
-        id: "TESTE_57MM",
-        type: "entrada" as const,
-        amount: 17.0,
-        description: "TESTE MINI IMPRESSORA 57MM",
-        paymentMethod: "dinheiro" as const,
-        category: "venda" as const,
-        date: new Date().toLocaleDateString("pt-BR") + " " + new Date().toLocaleTimeString("pt-BR"),
-        timestamp: Date.now(),
-        clientName: "CONSUMIDOR TESTE",
-        amountPaid: 20.0,
-        changeAmount: 3.0,
-        items: [
-          { name: "PAO FRANCES TRADICIONAL", price: 1.2, quantity: 5, unit: "un" },
-          { name: "REFRIGERANTE LATA 350ML", price: 5.5, quantity: 2, unit: "un" }
-        ]
-      };
-      const payload = buildPdvTransactionThermalPayload(
-        testTx,
-        localConfig.storeName || "MEU ESTABELECIMENTO",
-        localConfig.storeCnpjCpf || "",
-        localConfig.printTwoCopies ? 2 : 1
-      );
-      const blob = await generateMiniPrint57mmPngBlob(payload);
-      downloadReceiptPngDirect(blob, `teste_pdv_57mm_${Date.now()}.png`);
-      showNotification("Imagem de teste PNG 57mm baixada! Abra no iBleem ou Fun Print -> Imprimir Imagem. 🖼️✅", "success");
+      const payload = buildPrinterTestPayload();
+      const [pngBlob, jpgBlob] = await Promise.all([
+        generateMiniPrint57mmPngBlob(payload, "image/png"),
+        generateMiniPrint57mmPngBlob(payload, "image/jpeg")
+      ]);
+      downloadReceiptPngDirect(jpgBlob, `teste_pdv_57mm_galeria_${Date.now()}.jpg`);
+      const nextUrl = URL.createObjectURL(jpgBlob);
+      setPreviewTestImage((prev) => {
+        if (prev?.url) URL.revokeObjectURL(prev.url);
+        return { url: nextUrl, jpgBlob, pngBlob };
+      });
+      showNotification("Foto de teste (.JPG) salva p/ Galeria! Você também pode segurar o dedo na imagem ou enviar direto p/ Fun Print. 🖼️✅", "success");
     } catch {
-      showNotification("Erro ao gerar imagem de teste PNG 57mm.", "error");
+      showNotification("Erro ao gerar imagem de teste 57mm.", "error");
+    } finally {
+      setIsGeneratingPngTest(false);
+    }
+  };
+
+  const handleShareFunPrintTest = async () => {
+    setIsGeneratingPngTest(true);
+    try {
+      const next = localConfig.miniPrintPocketMode ? localConfig : buildMiniPrintPocketConfig(localConfig);
+      setLocalConfig(next);
+      savePrinterConfig(next);
+      onSaveConfig(next);
+      const payload = buildPrinterTestPayload();
+      const pngBlob = await generateMiniPrint57mmPngBlob(payload, "image/png");
+      const res = await shareOrDownloadReceiptPng(
+        pngBlob,
+        `teste_funprint_57mm_${Date.now()}.png`,
+        "Cupom Teste 57mm - Fun Print"
+      );
+      showNotification(
+        res === "shared"
+          ? "Cupom teste enviado! Escolha o app Fun Print / iBleem para imprimir. 🐱🖨️"
+          : "Imagem salva nos Downloads! Abra no app Fun Print -> Imprimir Imagem. 🐱📥",
+        "success"
+      );
+    } catch {
+      showNotification("Erro ao enviar cupom teste para Fun Print.", "error");
     } finally {
       setIsGeneratingPngTest(false);
     }
@@ -311,38 +356,48 @@ export function PDVPrinterConfigView({
                     Ajusta largura útil 48mm (384/576px), alto contraste P&amp;B sem tinta, avanço curto para economizar rolo e suporte a <strong>1 Via ou 2 Vias</strong> (Empresa + Reciclador).
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (localConfig.miniPrintPocketMode) {
-                      const next: PrinterConfig = {
-                        ...localConfig,
-                        miniPrintPocketMode: false,
-                        printerType: "80mm",
-                        autoCut: true,
-                        showQrCode: true,
-                        feedLines: 4,
-                      };
-                      setLocalConfig(next);
-                      savePrinterConfig(next);
-                      onSaveConfig(next);
-                      showNotification("Modo MiniPrint desativado. Voltando para bobina padrão 80mm.", "info");
-                    } else {
-                      const next = buildMiniPrintPocketConfig(localConfig);
-                      setLocalConfig(next);
-                      savePrinterConfig(next);
-                      onSaveConfig(next);
-                      showNotification("MiniPrint PocketTM (57×30mm / Fun Print) configurada com sucesso! 🐱🖨️", "success");
-                    }
-                  }}
-                  className={`min-h-[44px] px-4 py-2 rounded-xl font-black text-xs uppercase shrink-0 cursor-pointer transition-all active:scale-95 ${
-                    localConfig.miniPrintPocketMode
-                      ? "bg-pink-400 text-slate-950 hover:bg-pink-300"
-                      : "bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-400 hover:to-rose-400 text-slate-950 shadow-md"
-                  }`}
-                >
-                  {localConfig.miniPrintPocketMode ? "✓ MiniPrint 57×30mm Ativa (Desativar)" : "⚡ Ativar MiniPrint 57×30mm"}
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (localConfig.miniPrintPocketMode) {
+                        const next: PrinterConfig = {
+                          ...localConfig,
+                          miniPrintPocketMode: false,
+                          printerType: "80mm",
+                          autoCut: true,
+                          showQrCode: true,
+                          feedLines: 4,
+                        };
+                        setLocalConfig(next);
+                        savePrinterConfig(next);
+                        onSaveConfig(next);
+                        showNotification("Modo MiniPrint desativado. Voltando para bobina padrão 80mm.", "info");
+                      } else {
+                        const next = buildMiniPrintPocketConfig(localConfig);
+                        setLocalConfig(next);
+                        savePrinterConfig(next);
+                        onSaveConfig(next);
+                        showNotification("MiniPrint PocketTM (57×30mm / Fun Print) configurada com sucesso! 🐱🖨️", "success");
+                      }
+                    }}
+                    className={`min-h-[44px] px-4 py-2 rounded-xl font-black text-xs uppercase shrink-0 cursor-pointer transition-all active:scale-95 ${
+                      localConfig.miniPrintPocketMode
+                        ? "bg-pink-400 text-slate-950 hover:bg-pink-300"
+                        : "bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-400 hover:to-rose-400 text-slate-950 shadow-md"
+                    }`}
+                  >
+                    {localConfig.miniPrintPocketMode ? "✓ MiniPrint 57×30mm Ativa (Desativar)" : "⚡ Ativar MiniPrint 57×30mm"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleShareFunPrintTest}
+                    disabled={isGeneratingPngTest}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl font-black text-xs uppercase bg-pink-500 hover:bg-pink-400 text-white shadow-md cursor-pointer disabled:opacity-50"
+                  >
+                    🐱 Testar no Fun Print
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -867,13 +922,23 @@ export function PDVPrinterConfigView({
 
           <button
             type="button"
+            onClick={handleShareFunPrintTest}
+            disabled={isGeneratingPngTest}
+            className="px-3.5 py-2.5 bg-pink-500 hover:bg-pink-400 text-white font-black text-xs uppercase rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-sm active:scale-95 disabled:opacity-50"
+            title="Envia cupom de teste direto para o aplicativo Fun Print / iBleem"
+          >
+            <span>{isGeneratingPngTest ? "Enviando..." : "🐱 Fun Print"}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleDownloadPngTest}
             disabled={isGeneratingPngTest}
             className="px-3.5 py-2.5 bg-cyan-400/15 hover:bg-cyan-400/25 border border-cyan-400/40 text-cyan-300 font-bold text-xs uppercase rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-sm active:scale-95 disabled:opacity-50"
-            title="Baixa uma imagem de teste 57mm PNG para testar no app iBleem ou Fun Print"
+            title="Salva imagem de teste .JPG para aparecer na Galeria e abre na tela"
           >
             <Download className="w-4 h-4 text-cyan-300" />
-            <span>{isGeneratingPngTest ? "Gerando..." : "PNG 57mm (iBleem/Fun Print)"}</span>
+            <span>{isGeneratingPngTest ? "Gerando..." : "🖼️ Foto Teste (Galeria)"}</span>
           </button>
 
           {isBluetoothPrintSupported() && (
@@ -967,6 +1032,72 @@ export function PDVPrinterConfigView({
         }}
         showNotification={showNotification as any}
       />
+
+      {previewTestImage && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex items-center justify-center p-3"
+          onClick={() => {
+            if (previewTestImage.url) URL.revokeObjectURL(previewTestImage.url);
+            setPreviewTestImage(null);
+          }}
+        >
+          <div
+            className="bg-slate-900 border-2 border-cyan-400/60 rounded-3xl max-w-md w-full p-4 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+              <strong className="text-sm font-black text-white">
+                🖼️ Foto Teste 57mm (Galeria &amp; Fun Print)
+              </strong>
+              <button
+                type="button"
+                onClick={() => {
+                  if (previewTestImage.url) URL.revokeObjectURL(previewTestImage.url);
+                  setPreviewTestImage(null);
+                }}
+                className="p-1.5 rounded-xl bg-slate-800 text-slate-200 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-emerald-200 bg-emerald-950/50 border border-emerald-500/35 rounded-xl p-2.5">
+              ✅ <strong>Dica no Celular:</strong> Segure o dedo na imagem abaixo e toque em <strong>Salvar / Fazer download da imagem</strong> para ir direto para a Galeria, ou toque no botão rosa para enviar direto pro <strong>Fun Print</strong>!
+            </p>
+            <div className="max-h-[45vh] overflow-y-auto bg-slate-950 rounded-2xl p-3 flex justify-center border border-white/10">
+              <img
+                src={previewTestImage.url}
+                alt="Teste 57mm Fun Print"
+                className="w-full max-w-[280px] h-auto rounded-lg bg-white"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  downloadReceiptPngDirect(previewTestImage.jpgBlob, `teste_pdv_57mm_galeria_${Date.now()}.jpg`);
+                  showNotification("Foto .JPG baixada p/ Galeria! 🖼️", "success");
+                }}
+                className="min-h-[42px] px-3 py-2 bg-cyan-400 text-slate-950 font-black text-xs rounded-xl cursor-pointer"
+              >
+                🖼️ Baixar Foto (.JPG)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  shareOrDownloadReceiptPng(
+                    previewTestImage.pngBlob,
+                    `teste_funprint_57mm.png`,
+                    "Cupom Teste Fun Print"
+                  )
+                }
+                className="min-h-[42px] px-3 py-2 bg-pink-500 text-white font-black text-xs rounded-xl cursor-pointer"
+              >
+                🐱 Enviar p/ Fun Print
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

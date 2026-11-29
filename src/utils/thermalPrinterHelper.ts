@@ -1170,7 +1170,8 @@ export function buildThermalDocumentHtmlFromPayload(
 }
 
 export async function generateMiniPrint57mmPngBlob(
-  payload: ThermalCanvasReceiptPayload
+  payload: ThermalCanvasReceiptPayload,
+  mimeType: "image/png" | "image/jpeg" = "image/png"
 ): Promise<Blob> {
   // 576px width matches high-contrast 57mm thermal roll (~2x 288 or 1.5x 384 dots for razor sharp Fun Print rasterizing)
   const W = 576;
@@ -1599,10 +1600,14 @@ export async function generateMiniPrint57mmPngBlob(
   }
 
   return await new Promise<Blob>((resolve, reject) => {
-    finalCanvas.toBlob((blob) => {
-      if (blob) resolve(blob);
-      else reject(new Error("Falha ao gerar PNG 57mm."));
-    }, "image/png");
+    finalCanvas.toBlob(
+      (blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error("Falha ao gerar imagem 57mm."));
+      },
+      mimeType,
+      mimeType === "image/jpeg" ? 0.96 : undefined
+    );
   });
 }
 
@@ -1720,11 +1725,13 @@ export async function shareOrDownloadReceiptPng(
   forceDownload = false
 ): Promise<"shared" | "downloaded"> {
   const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const resolvedMime =
+    blob.type || (safeName.toLowerCase().endsWith(".jpg") || safeName.toLowerCase().endsWith(".jpeg") ? "image/jpeg" : "image/png");
   if (!forceDownload) {
     try {
       const nav: any = typeof navigator !== "undefined" ? navigator : null;
       if (nav && typeof nav.share === "function") {
-        const file = new File([blob], safeName, { type: "image/png" });
+        const file = new File([blob], safeName, { type: resolvedMime });
         if (!nav.canShare || nav.canShare({ files: [file] })) {
           await nav.share({
             files: [file],

@@ -6650,6 +6650,31 @@ export function GlassBarcodeScannerCart({
     }
   };
 
+  const convertReceiptUrlToJpgBlob = async (srcUrl: string, fallbackBlob: Blob): Promise<Blob> => {
+    try {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error("Falha ao carregar imagem para JPG."));
+        img.src = srcUrl;
+      });
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth || 576;
+      c.height = img.naturalHeight || 800;
+      const ctx = c.getContext("2d");
+      if (!ctx) return fallbackBlob;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0);
+      return await new Promise<Blob>((resolve) => {
+        c.toBlob((b) => resolve(b || fallbackBlob), "image/jpeg", 0.96);
+      });
+    } catch {
+      return fallbackBlob;
+    }
+  };
+
   const openFullReceiptPngPreviewAndDownload = async (opts: {
     title: string;
     subtitle: string;
@@ -14538,18 +14563,18 @@ export function GlassBarcodeScannerCart({
               subtitle: payload.subtitle || "Ferro Velho & Reciclagem",
               copies: 1,
               buildForCopies: async (copies) => {
-                const blob = await generateMiniPrint57mmPngBlob({ ...payload, copies });
-                return { blob, filename: `${dateTag}_57mm.png` };
+                const blob = await generateMiniPrint57mmPngBlob({ ...payload, copies }, "image/jpeg");
+                return { blob, filename: `${dateTag}_57mm_galeria.jpg` };
               }
             });
           }}
           onShareFunPrint57mm={async (payload, dateTag) => {
             setIsGeneratingFunPrint(true);
             try {
-              const blob = await generateMiniPrint57mmPngBlob({ ...payload, copies: 1 });
+              const blob = await generateMiniPrint57mmPngBlob({ ...payload, copies: 1 }, "image/jpeg");
               const res = await shareOrDownloadReceiptPng(
                 blob,
-                `${dateTag}_57mm.png`,
+                `${dateTag}_57mm_galeria.jpg`,
                 payload.title || "Balanço do Dia 57mm"
               );
               if (showNotification) {
@@ -18370,30 +18395,47 @@ export function GlassBarcodeScannerCart({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  downloadReceiptPngDirect(fullReceiptPngModal.blob, fullReceiptPngModal.filename);
+                onClick={async () => {
+                  const jpgBlob = await convertReceiptUrlToJpgBlob(fullReceiptPngModal.url, fullReceiptPngModal.blob);
+                  const jpgName = fullReceiptPngModal.filename.replace(/\.(png|jpg|jpeg)$/i, "") + "_galeria.jpg";
+                  downloadReceiptPngDirect(jpgBlob, jpgName);
                   if (showNotification) {
-                    showNotification(`Imagem salva novamente (${fullReceiptPngModal.filename})! 📥`, "success");
+                    showNotification(`Foto (.JPG) salva para Galeria (${jpgName})! Abra no Fun Print -> Imprimir Imagem. 🖼️📥`, "success");
                   }
                 }}
                 className="min-h-[46px] px-3 py-2 bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-xs uppercase rounded-xl flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
               >
-                <Download className="w-4 h-4 shrink-0" />
-                <span>Baixar PNG Novamente</span>
+                <ImageIcon className="w-4 h-4 shrink-0" />
+                <span>🖼️ Foto Galeria (.JPG)</span>
               </button>
               <button
                 type="button"
                 onClick={async () => {
+                  const jpgBlob = await convertReceiptUrlToJpgBlob(fullReceiptPngModal.url, fullReceiptPngModal.blob);
+                  const jpgName = fullReceiptPngModal.filename.replace(/\.(png|jpg|jpeg)$/i, "") + ".jpg";
                   await shareOrDownloadReceiptPng(
-                    fullReceiptPngModal.blob,
-                    fullReceiptPngModal.filename,
+                    jpgBlob,
+                    jpgName,
                     fullReceiptPngModal.title
                   );
                 }}
-                className="min-h-[46px] px-3 py-2 bg-pink-500 hover:bg-pink-400 text-slate-950 font-black text-xs uppercase rounded-xl flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
+                className="min-h-[46px] px-3 py-2 bg-pink-500 hover:bg-pink-400 text-white font-black text-xs uppercase rounded-xl flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
               >
                 <Share2 className="w-4 h-4 shrink-0" />
-                <span>Enviar p/ App / WhatsApp</span>
+                <span>🐱 Enviar Direto (Fun Print)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  downloadReceiptPngDirect(fullReceiptPngModal.blob, fullReceiptPngModal.filename);
+                  if (showNotification) {
+                    showNotification(`Arquivo baixado novamente (${fullReceiptPngModal.filename})! 📥`, "success");
+                  }
+                }}
+                className="sm:col-span-2 min-h-[40px] px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] uppercase rounded-xl border border-white/10 flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>Baixar Arquivo Original ({fullReceiptPngModal.filename.toLowerCase().endsWith(".jpg") ? "JPG" : "PNG"})</span>
               </button>
             </div>
           </div>
