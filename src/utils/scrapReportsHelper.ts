@@ -52,6 +52,7 @@ export interface ReportPurchaseTicket {
   totalBottles: number;
   totalWeightKg: number;
   totalLiters?: number;
+  subtotalAmount?: number;
   bonusAmount?: number;
   discountAmount?: number;
   totalPaid: number;
@@ -255,6 +256,8 @@ export interface CashCycleHealthSummary {
   cashInDrawerBeforeDebt: number;
   cashFreeAfterDebt: number;
   realNetProfit: number;
+  roundingLossTotal: number;
+  grossProfitBeforeRounding: number;
   profitAfterWithdrawals: number;
   yardStockResaleValue: number;
   yardStockCostValue: number;
@@ -324,6 +327,9 @@ export interface ComputedRecyclingReport {
   collabSpentTotal: number;
   collabPaidImmediate: number;
   collabAddedCaderninho: number;
+  roundingLossTotal: number;
+  discountSavedTotal: number;
+  exactCollabSpentBeforeRounding: number;
   caderninhoSettlementsCount: number;
   caderninhoSettlementsPaid: number;
   totalCashPaidOut: number; // Pago na hora + acertos pagos do caderninho
@@ -349,6 +355,8 @@ export interface ComputedRecyclingReport {
   soldTotalUnits: number;
   soldTotalRevenue: number;
   soldTotalProfit: number;
+  grossProfitBeforeRounding: number;
+  realProfitAfterRounding: number;
   // Estoque Atual Hoje (O que tem no dia agora)
   currentScrapStockKg: number;
   currentStockLiters: number;
@@ -517,6 +525,8 @@ export function computeRecyclingPeriodReport({
   let collabSpentTotal = 0;
   let collabPaidImmediate = 0;
   let collabAddedCaderninho = 0;
+  let roundingLossTotal = 0;
+  let discountSavedTotal = 0;
 
   let ownEntriesCount = 0;
   let ownEnteredKg = 0;
@@ -586,6 +596,10 @@ export function computeRecyclingPeriodReport({
           ? paidVal
           : 0;
       const caderninhoVal = Math.max(0, roundCurrencyBrl(paidVal - paidNowVal));
+      const bonusVal = Math.max(0, roundCurrencyBrl(Number(tk.bonusAmount) || 0));
+      const discVal = Math.max(0, roundCurrencyBrl(Number(tk.discountAmount) || 0));
+      roundingLossTotal = roundCurrencyBrl(roundingLossTotal + bonusVal);
+      discountSavedTotal = roundCurrencyBrl(discountSavedTotal + discVal);
       collabSpentTotal = roundCurrencyBrl(collabSpentTotal + paidVal);
       collabPaidImmediate = roundCurrencyBrl(collabPaidImmediate + paidNowVal);
       collabAddedCaderninho = roundCurrencyBrl(collabAddedCaderninho + caderninhoVal);
@@ -887,6 +901,9 @@ export function computeRecyclingPeriodReport({
         );
   const soldGlassProfit = soldGlassRevenue > 0 ? Number((soldGlassRevenue - glassCostInPeriod).toFixed(2)) : 0;
   const soldTotalProfit = Number((soldScrapProfit + soldGlassProfit).toFixed(2));
+  const exactCollabSpentBeforeRounding = Math.max(0, roundCurrencyBrl(collabSpentTotal - roundingLossTotal + discountSavedTotal));
+  const grossProfitBeforeRounding = Number((soldTotalProfit + roundingLossTotal).toFixed(2));
+  const realProfitAfterRounding = Number((soldTotalProfit - roundingLossTotal).toFixed(2));
 
   const totalCashPaidOut = roundCurrencyBrl(collabPaidImmediate + caderninhoSettlementsPaid);
   const netPeriodBalance = Number((soldTotalRevenue - collabSpentTotal).toFixed(2));
@@ -1011,6 +1028,9 @@ export function computeRecyclingPeriodReport({
     collabSpentTotal,
     collabPaidImmediate,
     collabAddedCaderninho,
+    roundingLossTotal,
+    discountSavedTotal,
+    exactCollabSpentBeforeRounding,
     caderninhoSettlementsCount,
     caderninhoSettlementsPaid,
     totalCashPaidOut,
@@ -1034,6 +1054,8 @@ export function computeRecyclingPeriodReport({
     soldTotalUnits,
     soldTotalRevenue,
     soldTotalProfit,
+    grossProfitBeforeRounding,
+    realProfitAfterRounding,
     currentScrapStockKg,
     currentStockLiters,
     currentScrapStockUnits,
@@ -1206,6 +1228,7 @@ export function computeCashCycleHealth({
   let collabSpentTotal = 0;
   let collabPaidImmediate = 0;
   let collabCaderninhoAdded = 0;
+  let roundingLossTotal = 0;
   let own100Value = 0;
 
   activePurchases.forEach((t) => {
@@ -1233,6 +1256,7 @@ export function computeCashCycleHealth({
 
     if (t.paymentStatus !== "so_estoque") {
       collabSpentTotal = roundCurrencyBrl(collabSpentTotal + totalVal);
+      roundingLossTotal = roundCurrencyBrl(roundingLossTotal + Math.max(0, roundCurrencyBrl(Number(t.bonusAmount) || 0)));
     }
     collabPaidImmediate = roundCurrencyBrl(collabPaidImmediate + paidNow);
     collabCaderninhoAdded = roundCurrencyBrl(collabCaderninhoAdded + addedDebt);
@@ -1280,6 +1304,7 @@ export function computeCashCycleHealth({
   const cashFreeAfterDebt = roundCurrencyBrl(cashInDrawerBeforeDebt - livePendingCaderninhoDebt);
   // Lucro operacional REAL da reciclagem = Retorno das revendas - Tudo o que custou comprar (pago + caderninho)
   const realNetProfit = Number((resaleCashReturned - collabSpentTotal).toFixed(2));
+  const grossProfitBeforeRounding = Number((realNetProfit + roundingLossTotal).toFixed(2));
   // Quanto sobra DO LUCRO após suas retiradas pessoais / sangrias diárias
   const profitAfterWithdrawals = Number((realNetProfit - sangriasFiadoTotal).toFixed(2));
 
@@ -1365,6 +1390,8 @@ export function computeCashCycleHealth({
     cashInDrawerBeforeDebt,
     cashFreeAfterDebt,
     realNetProfit,
+    roundingLossTotal,
+    grossProfitBeforeRounding,
     profitAfterWithdrawals,
     yardStockResaleValue,
     yardStockCostValue,
@@ -1718,4 +1745,196 @@ export function buildCycleClosureReceiptPayload({
     copies: 1
   };
 }
+
+export interface FerroVelhoPeriodBucket {
+  label: string;
+  entriesCount: number;
+  salesCount: number;
+  boughtKg: number;
+  boughtLiters: number;
+  soldKg: number;
+  soldLiters: number;
+  exactCompras: number;
+  roundingLoss: number;
+  investedCompras: number;
+  paidImmediate: number;
+  caderninhoAdded: number;
+  resaleRevenue: number;
+  grossProfitBeforeRounding: number;
+  realNetProfit: number;
+  own100Value: number;
+}
+
+export interface FerroVelhoPdvOverview {
+  hoje: FerroVelhoPeriodBucket;
+  semana: FerroVelhoPeriodBucket;
+  mes: FerroVelhoPeriodBucket;
+  yard: {
+    stockKg: number;
+    stockLiters: number;
+    glassUnits: number;
+    glassKg: number;
+    investedPatioCost: number;
+    expectedPatioResale: number;
+    expectedPatioGrossProfit: number;
+  };
+  pendingCaderninhoDebt: number;
+  cycleHealth: CashCycleHealthSummary;
+}
+
+function safeReadLocalJson<T>(key: string, fallback: T): T {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return fallback;
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function computeFerroVelhoPdvOverview(now: Date = new Date()): FerroVelhoPdvOverview {
+  const purchaseHistory = safeReadLocalJson<ReportPurchaseTicket[]>("pdv_dw_purchase_tickets_v3", []);
+  const scrapSalesHistory = safeReadLocalJson<ReportScrapSaleRecord[]>("pdv_dw_scrap_sales_v1", []);
+  const paymentHistory = safeReadLocalJson<ReportPaymentReceipt[]>("pdv_dw_collaborator_payments_v3", []);
+  const truckShipments = safeReadLocalJson<ReportTruckShipment[]>("pdv_dw_truck_shipments_v3", []);
+  const otherScrapMaterials = safeReadLocalJson<ReportScrapMaterialItem[]>("pdv_dw_other_scrap_materials_v1", []);
+  const catalog = safeReadLocalJson<ReportBottleCatalogItem[]>("pdv_dw_glass_catalog_v10", []);
+  const collaborators = safeReadLocalJson<{ id: string; isFounder?: boolean; balancePending: number }[]>(
+    "pdv_dw_collaborators_accounts_v3",
+    []
+  );
+  const cashAdjustments = safeReadLocalJson<RecyclingCashAdjustment[]>("pdv_dw_recycling_cash_adjustments_v1", []);
+
+  let sellPricePerTon = 150;
+  try {
+    const p = Number(window.localStorage.getItem("pdv_dw_sell_price_per_ton"));
+    if (Number.isFinite(p) && p >= 50) sellPricePerTon = p;
+  } catch {}
+  const sellPricePerKg = Number((sellPricePerTon / 1000).toFixed(4));
+
+  let openingFloat = 0;
+  try {
+    const f = Number(window.localStorage.getItem("pdv_dw_recycling_opening_float_v1"));
+    if (Number.isFinite(f) && f >= 0) openingFloat = f;
+  } catch {}
+
+  let cycleStartedAtIso = getDefaultCycleStartIso(now);
+  try {
+    const s = window.localStorage.getItem("pdv_dw_recycling_cycle_start_v1");
+    if (s && s.trim()) cycleStartedAtIso = s;
+  } catch {}
+
+  const buildBucket = (period: ReportPeriodFilter, label: string): FerroVelhoPeriodBucket => {
+    const rep = computeRecyclingPeriodReport({
+      purchaseHistory,
+      scrapSalesHistory,
+      paymentHistory,
+      truckShipments,
+      catalog,
+      otherScrapMaterials,
+      period,
+      customDateKey: "",
+      sectorFilter: "todos",
+      sellPricePerKg,
+      now
+    });
+
+    // Lucro real realizado nas baixas já descontando o que se perdeu arredondando no período
+    const realizedNet = Number((rep.soldTotalProfit - rep.roundingLossTotal).toFixed(2));
+    const realizedGrossBeforeRound = Number(rep.soldTotalProfit.toFixed(2));
+
+    return {
+      label,
+      entriesCount: rep.entriesCount,
+      salesCount: rep.salesCount,
+      boughtKg: rep.totalEnteredKg,
+      boughtLiters: rep.enteredLiters,
+      soldKg: rep.soldTotalKg,
+      soldLiters: rep.soldLiters,
+      exactCompras: rep.exactCollabSpentBeforeRounding,
+      roundingLoss: rep.roundingLossTotal,
+      investedCompras: rep.collabSpentTotal,
+      paidImmediate: rep.collabPaidImmediate,
+      caderninhoAdded: rep.collabAddedCaderninho,
+      resaleRevenue: rep.soldTotalRevenue,
+      grossProfitBeforeRounding: realizedGrossBeforeRound,
+      realNetProfit: realizedNet,
+      own100Value: rep.own100PercentValue
+    };
+  };
+
+  const hoje = buildBucket("hoje", "Hoje");
+  const semana = buildBucket("7dias", "7 Dias");
+  const mes = buildBucket("mes", "Mês");
+
+  let stockKg = 0;
+  let stockLiters = 0;
+  let investedPatioCost = 0;
+  let expectedScrapResale = 0;
+
+  otherScrapMaterials.forEach((m) => {
+    const qty = roundWeightKg(Number(m.stockKg) || 0);
+    if (qty <= 0) return;
+    if (resolveScrapMaterialUnit(m) === "L") stockLiters = roundWeightKg(stockLiters + qty);
+    else stockKg = roundWeightKg(stockKg + qty);
+    investedPatioCost = roundCurrencyBrl(investedPatioCost + qty * Math.max(0, Number(m.buyPricePerKg) || 0));
+    expectedScrapResale = roundCurrencyBrl(expectedScrapResale + qty * Math.max(0, Number(m.sellPricePerKg) || 0));
+  });
+
+  let glassUnits = 0;
+  let glassKg = 0;
+  let glassBuyCost = 0;
+  catalog.forEach((b) => {
+    const un = Math.max(0, Math.round(Number(b.stockUnits) || 0));
+    if (un <= 0) return;
+    glassUnits += un;
+    const kg = (un * Math.max(0, Number(b.unitWeightGrams) || 0)) / 1000;
+    glassKg = roundWeightKg(glassKg + kg);
+    glassBuyCost = roundCurrencyBrl(glassBuyCost + un * Math.max(0, Number(b.buyPricePerUnit) || 0));
+  });
+  const glassResale = roundCurrencyBrl(glassKg * sellPricePerKg);
+
+  const totalPatioCost = roundCurrencyBrl(investedPatioCost + glassBuyCost);
+  const expectedPatioResale = roundCurrencyBrl(expectedScrapResale + glassResale);
+  const expectedPatioGrossProfit = Number((expectedPatioResale - totalPatioCost).toFixed(2));
+
+  const pendingCaderninhoDebt = roundCurrencyBrl(
+    collaborators
+      .filter((c) => !c.isFounder)
+      .reduce((s, c) => s + Math.max(0, roundCurrencyBrl(Number(c.balancePending) || 0)), 0)
+  );
+
+  const cycleHealth = computeCashCycleHealth({
+    openingFloat,
+    cycleStartedAtIso,
+    purchaseHistory,
+    paymentHistory,
+    scrapSalesHistory,
+    truckShipments,
+    collaborators,
+    otherScrapMaterials,
+    catalog,
+    sellPricePerKg,
+    cashAdjustments
+  });
+
+  return {
+    hoje,
+    semana,
+    mes,
+    yard: {
+      stockKg: roundWeightKg(stockKg + glassKg),
+      stockLiters,
+      glassUnits,
+      glassKg,
+      investedPatioCost: totalPatioCost,
+      expectedPatioResale,
+      expectedPatioGrossProfit
+    },
+    pendingCaderninhoDebt,
+    cycleHealth
+  };
+}
+
 

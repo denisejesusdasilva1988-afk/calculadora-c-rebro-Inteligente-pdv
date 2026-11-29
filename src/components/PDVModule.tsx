@@ -139,7 +139,9 @@ import { PDVPrinterConfigModal } from "./PDVPrinterConfigModal";
 import { PDVPrinterConfigView } from "./PDVPrinterConfigView";
 import { TechRecyclingTradeCalculator } from "./pricing/TechRecyclingTradeCalculator";
 import { GlassBarcodeScannerCart, PdvSyncedFinancialEvent } from "./pricing/GlassBarcodeScannerCart";
-import { computeGlassCatalogSummary } from "../utils/scrapHardwareHelper";
+import { PDVQuickRetailMode } from "./PDVQuickRetailMode";
+import { computeGlassCatalogSummary, formatWeightKgDetailed } from "../utils/scrapHardwareHelper";
+import { computeFerroVelhoPdvOverview } from "../utils/scrapReportsHelper";
 import { readLocalGlassCatalog } from "../utils/glassYardCloudSync";
 import { 
   PrinterConfig, 
@@ -1507,18 +1509,18 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
   // "estoque" index = Smart Stock Inventory Control & AI Analysis
   const [pricingTab, setPricingTab] = useState<"calculadora" | "ficha">("calculadora");
   const [orcamentoSeedItems, setOrcamentoSeedItems] = useState<{ name: string; price: number; quantity: number; unit?: string }[] | undefined>(undefined);
-  const [ferroVelhoInitialTab, setFerroVelhoInitialTab] = useState<"carrinho" | "caderninho" | "estoque" | "cargas" | "guia_plasticos">(() => {
+  const [ferroVelhoInitialTab, setFerroVelhoInitialTab] = useState<"compra_rapida" | "carrinho" | "caderninho" | "estoque" | "cargas" | "guia_plasticos">(() => {
     if (activeSubTab === "ferro_velho_guia" || activeSubTab === "guia_plasticos") return "guia_plasticos";
     if (
       activeSubTab === "ferro_velho_outros" ||
       activeSubTab === "balanca_reciclagem" ||
       activeSubTab === "reciclagem"
     ) {
-      return "estoque";
+      return "compra_rapida";
     }
     try {
       const saved = localStorage.getItem("pdv_fv_initial_tab_v1");
-      if (saved === "carrinho" || saved === "caderninho" || saved === "estoque" || saved === "cargas" || saved === "guia_plasticos") {
+      if (saved === "compra_rapida" || saved === "carrinho" || saved === "caderninho" || saved === "estoque" || saved === "cargas" || saved === "guia_plasticos") {
         return saved;
       }
     } catch {}
@@ -1553,7 +1555,7 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
     } catch {}
   }, [ferroVelhoInitialFilter]);
 
-  const [opMode, setOpMode] = useState<"venda" | "manual" | "estoque" | "relatorios" | "cadastro_produtos" | "ficha_tecnica" | "clientes" | "proprietario" | "fiado" | "taxas" | "impressoras" | "orcamentos" | "cupons" | "ferro_velho">(() => {
+  const [opMode, setOpMode] = useState<"venda" | "venda_rapida" | "manual" | "estoque" | "relatorios" | "cadastro_produtos" | "ficha_tecnica" | "clientes" | "proprietario" | "fiado" | "taxas" | "impressoras" | "orcamentos" | "cupons" | "ferro_velho">(() => {
     if (onlyCheckout) return "venda";
     if (
       activeSubTab === "ferro_velho" ||
@@ -6363,7 +6365,7 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
   }, [amountPaidByClient, cartTotal]);
 
   // --- Complete Cart Checkout ---
-  const handleCheckout = (e?: React.FormEvent) => {
+  const handleCheckout = (e?: React.FormEvent, overrideCashPaid?: number) => {
     if (e) e.preventDefault();
 
     // ⚠️ Verify Free Trial Limits in PDV
@@ -6415,11 +6417,11 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
         }
       }
     } else if (cartPaymentMethod === "dinheiro") {
-      if (!amountPaidByClient.trim()) {
+      if (!amountPaidByClient.trim() && overrideCashPaid === undefined) {
         showNotification("Para pagamentos em DINHEIRO, informe o valor entregue pelo cliente para calcular o troco!", "warning");
         return;
       }
-      const numPaid = parsePortugueseNumber(amountPaidByClient);
+      const numPaid = overrideCashPaid !== undefined ? overrideCashPaid : parsePortugueseNumber(amountPaidByClient);
       if (isNaN(numPaid) || numPaid < cartTotal) {
         showNotification(`O valor pago (${formatCurrency(numPaid)}) está abaixo do total de ${formatCurrency(cartTotal)}!`, "error");
         return;
@@ -6508,7 +6510,11 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
 
     const feeDetails = getTransactionFeeDetails("entrada", debtAmount, splitPaymentEnabled ? splitSecondaryMethod : cartPaymentMethod);
 
-    const clientPaidNum = amountPaidByClient ? parsePortugueseNumber(amountPaidByClient) : undefined;
+    const clientPaidNum = overrideCashPaid !== undefined
+      ? overrideCashPaid
+      : amountPaidByClient
+      ? parsePortugueseNumber(amountPaidByClient)
+      : undefined;
     let finalChangeNum: number | undefined = undefined;
     if (splitPaymentEnabled) {
       const cashPart = parsePortugueseNumber(splitCashAmount || "0") || 0;
@@ -7459,6 +7465,54 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
     };
   }, [transactions, initialCash, paymentRates]);
 
+  // --- Contabilidade Isolada do Ferro Velho (Compras = Investimento p/ Revenda, Arredondamentos, Lucro Bruto vs Líquido, Dia/Semana/Mês) ---
+  const ferroVelhoOverview = useMemo(() => {
+    if (selectedNiche !== "ferro_velho_vidros") return null;
+    return computeFerroVelhoPdvOverview(new Date());
+  }, [selectedNiche, yardSummaryVersion, transactions, opMode]);
+
+  // --- Suprimento / Sangria direto pelo Caixa Simples ---
+  const handleQuickCashAdjustment = useCallback((
+    kind: "suprimento" | "sangria",
+    amount: number,
+    reason: string,
+    method: "dinheiro" | "pix"
+  ): boolean => {
+    if (!pdvLicenseActive && transactions.length >= 10) {
+      showNotification("Limite do modo de demonstração atingido! Ative uma Licença PDV.", "error");
+      if (onActivatePDV) onActivatePDV();
+      return false;
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      showNotification("Informe um valor maior que R$ 0,00.", "error");
+      return false;
+    }
+    const txType: "entrada" | "saida" = kind === "suprimento" ? "entrada" : "saida";
+    const feeDetails = getTransactionFeeDetails(txType, amount, method);
+    const newTx: PDVTransaction = {
+      id: "pdv_tx_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
+      type: txType,
+      amount,
+      description: `${kind === "suprimento" ? "SUPRIMENTO" : "SANGRIA"}: ${(reason || (kind === "suprimento" ? "Reforço de troco" : "Retirada de caixa")).toUpperCase()}`,
+      paymentMethod: method,
+      category: kind,
+      date: new Date().toLocaleString("pt-BR"),
+      timestamp: Date.now(),
+      ...feeDetails
+    };
+    const nextTxs = [newTx, ...transactions];
+    setTransactions(nextTxs);
+    saveToLocalStorage(nextTxs, initialCash, customProducts, selectedNiche);
+    pushToCloud(nextTxs, initialCash, customProducts);
+    showNotification(
+      kind === "suprimento"
+        ? `Suprimento de ${formatCurrency(amount)} adicionado ao caixa!`
+        : `Sangria de ${formatCurrency(amount)} registrada no caixa!`,
+      "success"
+    );
+    return true;
+  }, [pdvLicenseActive, transactions, initialCash, customProducts, selectedNiche, onActivatePDV, showNotification, formatCurrency]);
+
   // --- Owner Strategic Mentorship Memos ---
   const healthMetrics = useMemo(() => {
     const inf = stats.totalInflow;
@@ -8136,33 +8190,63 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
       doc.setTextColor(15, 23, 42);
       doc.setFont("Helvetica", "bold");
       doc.setFontSize(11);
-      doc.text("DEMONSTRATIVO FINANCEIRO DO DIA", 20, 54);
+      if (selectedNiche === "ferro_velho_vidros" && ferroVelhoOverview) {
+        doc.text("DEMONSTRATIVO FERRO VELHO (INVESTIMENTO x RETORNO x LUCRO)", 20, 54);
+        doc.setFont("Helvetica", "normal");
+        doc.setFontSize(9);
+        doc.setTextColor(71, 85, 105);
+        doc.text("(+) Abertura / Suprimentos Gaveta:", 20, 62);
+        doc.setTextColor(15, 23, 42);
+        doc.text(`${formatCurrency(initialCash)}`, 188, 62, { align: "right" });
 
-      doc.setFont("Helvetica", "normal");
-      doc.setFontSize(9.5);
-      doc.setTextColor(71, 85, 105);
-      doc.text(`(+) Fundo de Caixa de Abertura:`, 20, 64);
-      doc.setTextColor(15, 23, 42);
-      doc.text(`${formatCurrency(initialCash)}`, 145, 64, { align: "right" });
-      
-      doc.setTextColor(71, 85, 105);
-      doc.text(`(+) Total de Entradas e Vendas Recebidas:`, 20, 71);
-      doc.setTextColor(21, 128, 61); // forest green
-      doc.text(`+${formatCurrency(stats.totalInflow)}`, 145, 71, { align: "right" });
+        doc.setTextColor(71, 85, 105);
+        doc.text(`(->) Investido em Compras Hoje (${formatWeightKgDetailed(ferroVelhoOverview.hoje.boughtKg)} kg):`, 20, 69);
+        doc.setTextColor(2, 132, 199);
+        doc.text(`${formatCurrency(ferroVelhoOverview.hoje.investedCompras)} (Arred: -${formatCurrency(ferroVelhoOverview.hoje.roundingLoss)})`, 188, 69, { align: "right" });
 
-      doc.setTextColor(71, 85, 105);
-      doc.text(`(-) Total de Saídas e Despesas Pagas:`, 20, 78);
-      doc.setTextColor(185, 28, 28); // dark red
-      doc.text(`-${formatCurrency(stats.totalOutflow)}`, 145, 78, { align: "right" });
+        doc.setTextColor(71, 85, 105);
+        doc.text(`(+) Retorno de Revendas Recebidas Hoje (${formatWeightKgDetailed(ferroVelhoOverview.hoje.soldKg)} kg):`, 20, 76);
+        doc.setTextColor(21, 128, 61);
+        doc.text(`+${formatCurrency(ferroVelhoOverview.hoje.resaleRevenue)}`, 188, 76, { align: "right" });
 
-      doc.setDrawColor(226, 232, 240);
-      doc.line(20, 83, 190, 83);
-      
-      doc.setFont("Helvetica", "bold");
-      doc.setTextColor(15, 23, 42);
-      doc.text(`(=) SALDO LÍQUIDO FINAL DO CAIXA:`, 20, 89);
-      doc.setFontSize(11);
-      doc.text(`${formatCurrency(stats.netBalance)}`, 145, 89, { align: "right" });
+        doc.setTextColor(71, 85, 105);
+        doc.text(`(=) Estoque Vivo no Pátio (${formatWeightKgDetailed(ferroVelhoOverview.yard.stockKg)} kg):`, 20, 83);
+        doc.setTextColor(15, 23, 42);
+        doc.text(`Revenda Prev. ${formatCurrency(ferroVelhoOverview.yard.expectedPatioResale)}`, 188, 83, { align: "right" });
+
+        doc.setFont("Helvetica", "bold");
+        doc.setTextColor(15, 23, 42);
+        doc.text(`LUCRO BRUTO: ${formatCurrency(ferroVelhoOverview.hoje.grossProfitBeforeRounding)} | LUCRO REAL LÍQUIDO:`, 20, 91);
+        doc.text(`${formatCurrency(ferroVelhoOverview.hoje.realNetProfit)}`, 188, 91, { align: "right" });
+      } else {
+        doc.text("DEMONSTRATIVO FINANCEIRO DO DIA", 20, 54);
+
+        doc.setFont("Helvetica", "normal");
+        doc.setFontSize(9.5);
+        doc.setTextColor(71, 85, 105);
+        doc.text(`(+) Fundo de Caixa de Abertura:`, 20, 64);
+        doc.setTextColor(15, 23, 42);
+        doc.text(`${formatCurrency(initialCash)}`, 145, 64, { align: "right" });
+        
+        doc.setTextColor(71, 85, 105);
+        doc.text(`(+) Total de Entradas e Vendas Recebidas:`, 20, 71);
+        doc.setTextColor(21, 128, 61); // forest green
+        doc.text(`+${formatCurrency(stats.totalInflow)}`, 145, 71, { align: "right" });
+
+        doc.setTextColor(71, 85, 105);
+        doc.text(`(-) Total de Saídas e Despesas Pagas:`, 20, 78);
+        doc.setTextColor(185, 28, 28); // dark red
+        doc.text(`-${formatCurrency(stats.totalOutflow)}`, 145, 78, { align: "right" });
+
+        doc.setDrawColor(226, 232, 240);
+        doc.line(20, 83, 190, 83);
+        
+        doc.setFont("Helvetica", "bold");
+        doc.setTextColor(15, 23, 42);
+        doc.text(`(=) SALDO LÍQUIDO FINAL DO CAIXA:`, 20, 89);
+        doc.setFontSize(11);
+        doc.text(`${formatCurrency(stats.netBalance)}`, 145, 89, { align: "right" });
+      }
 
       // Breakdown tables
       let y = 108;
@@ -8672,6 +8756,92 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
     const cfg = loadPrinterConfig();
     const resolvedStore = (storeCustomName || cfg.storeName || storeName || "PDV CÉREBRO").trim();
     const resolvedCnpj = (storeCustomCnpjCpf || cfg.storeCnpjCpf || storeCnpjCpf || "").trim();
+
+    if (selectedNiche === "ferro_velho_vidros" && ferroVelhoOverview) {
+      const fv = ferroVelhoOverview;
+      const lines: ThermalCanvasReceiptPayload["lines"] = [
+        { left: "Abertura / Fundo Gaveta", right: formatCurrency(initialCash) },
+        {
+          left: "Investido Compras Hoje",
+          right: formatCurrency(fv.hoje.investedCompras),
+          detail: `Valor exato: ${formatCurrency(fv.hoje.exactCompras)} | Peso: ${formatWeightKgDetailed(fv.hoje.boughtKg)} kg`,
+          bold: true
+        },
+        {
+          left: "Perda Arredondamento",
+          right: `-${formatCurrency(fv.hoje.roundingLoss)}`,
+          detail: "Diferença paga p/ arredondar cédulas"
+        },
+        {
+          left: "Retorno Revendas Hoje",
+          right: `+${formatCurrency(fv.hoje.resaleRevenue)}`,
+          detail: `Vendido: ${formatWeightKgDetailed(fv.hoje.soldKg)} kg`,
+          bold: true
+        },
+        {
+          left: "Estoque Vivo no Pátio",
+          right: formatCurrency(fv.yard.expectedPatioResale),
+          detail: `${formatWeightKgDetailed(fv.yard.stockKg)} kg | Custo: ${formatCurrency(fv.yard.investedPatioCost)}`
+        },
+        {
+          left: "Reserva Caderninho",
+          right: `-${formatCurrency(fv.pendingCaderninhoDebt)}`,
+          detail: "Saldo pendente a pagar"
+        },
+        {
+          left: "RESUMO 7 DIAS",
+          right: formatCurrency(fv.semana.resaleRevenue),
+          detail: `Comprou ${formatWeightKgDetailed(fv.semana.boughtKg)} kg (${formatCurrency(fv.semana.investedCompras)}) | Lucro ${formatCurrency(fv.semana.realNetProfit)}`
+        },
+        {
+          left: "RESUMO MES ATUAL",
+          right: formatCurrency(fv.mes.resaleRevenue),
+          detail: `Comprou ${formatWeightKgDetailed(fv.mes.boughtKg)} kg (${formatCurrency(fv.mes.investedCompras)}) | Lucro ${formatCurrency(fv.mes.realNetProfit)}`
+        }
+      ];
+
+      return {
+        title: "BALANCO FERRO VELHO",
+        subtitle: "INVESTIMENTO, PATIO & LUCRO REAL",
+        storeName: resolvedStore,
+        storeCnpj: resolvedCnpj,
+        dateStr: new Date().toLocaleString("pt-BR"),
+        ticketId: `FV-${new Date().toISOString().slice(0, 10)}`,
+        collaboratorName: "Fechamento Ferro Velho",
+        statusLabel: "COMPRAS = INVESTIMENTO",
+        extraMeta: [
+          `Gaveta Dinheiro: ${formatCurrency(stats.currentDrawerCash)}`,
+          `PIX Movimentado: ${formatCurrency(stats.methods.pix)}`
+        ],
+        lines,
+        summaryLines: [
+          {
+            label: "LUCRO BRUTO (S/ ARRED.):",
+            value: formatCurrency(fv.hoje.grossProfitBeforeRounding),
+            bold: true
+          },
+          {
+            label: "PERDA ARREDONDAMENTO:",
+            value: `-${formatCurrency(fv.hoje.roundingLoss)}`,
+            bold: true
+          },
+          {
+            label: "LUCRO REAL LIQUIDO HOJE:",
+            value: formatCurrency(fv.hoje.realNetProfit),
+            bold: true,
+            big: true
+          },
+          {
+            label: "DINHEIRO NA GAVETA:",
+            value: formatCurrency(stats.currentDrawerCash),
+            bold: true
+          }
+        ],
+        footerNote: "PDV Ferro Velho • Impresso 57mm",
+        copies: 1
+      };
+    }
+
     const profitStats = getDailyProfitStats();
 
     const lines: ThermalCanvasReceiptPayload["lines"] = [
@@ -13957,6 +14127,198 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
 
       {/* 3. BUSINESS KPIS DISPLAY */}
       {!onlyCheckout && (opMode === "venda" || opMode === "manual") && (
+        selectedNiche === "ferro_velho_vidros" && ferroVelhoOverview ? (
+          <div className="space-y-3 mb-5">
+            <div id="kpi-panel-cards" className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+              {/* FV KPI 1: GAVETA + RESERVA CADERNINHO */}
+              <div className="bg-slate-900 border border-white/10 rounded-2xl p-4 flex flex-col justify-between min-h-[105px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-black uppercase text-slate-300 tracking-wider">
+                    Dinheiro na Gaveta
+                  </span>
+                  {isEditingInitialCash ? (
+                    <button
+                      type="button"
+                      id="btn-save-opening-cash"
+                      onClick={handleSaveInitialCash}
+                      className="p-1 rounded bg-emerald-500 text-slate-950 cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      id="btn-edit-opening-cash"
+                      onClick={() => setIsEditingInitialCash(true)}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-400 font-extrabold text-[10px] uppercase cursor-pointer"
+                    >
+                      Mudar Fundo
+                    </button>
+                  )}
+                </div>
+                <div>
+                  {isEditingInitialCash ? (
+                    <div className="flex items-center gap-1.5 mt-1.5">
+                      <span className="text-[12px] text-slate-300 font-bold">R$</span>
+                      <input
+                        type="text"
+                        id="input-opening-cash"
+                        value={tempInitialCash}
+                        onChange={(e) => setTempInitialCash(e.target.value)}
+                        className="w-24 bg-slate-950 border border-amber-500/40 rounded px-1.5 py-0.5 text-xs text-white outline-none font-bold font-mono"
+                        placeholder="0,00"
+                        autoFocus
+                      />
+                    </div>
+                  ) : (
+                    <h3 className="text-xl font-bold font-mono text-white mt-1">
+                      {formatCurrency(stats.currentDrawerCash)}
+                    </h3>
+                  )}
+                  <span className="text-[10.5px] font-bold text-slate-300 mt-1 block">
+                    Fundo {formatCurrency(initialCash)}
+                    {ferroVelhoOverview.pendingCaderninhoDebt > 0
+                      ? ` • Caderninho a pagar: ${formatCurrency(ferroVelhoOverview.pendingCaderninhoDebt)}`
+                      : ""}
+                  </span>
+                </div>
+              </div>
+
+              {/* FV KPI 2: INVESTIMENTO EM COMPRAS (VIRA MERCADORIA P/ REVENDA) */}
+              <div className="bg-gradient-to-br from-cyan-950/40 via-slate-900 to-slate-950 border border-cyan-500/35 rounded-2xl p-4 flex flex-col justify-between min-h-[105px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-black uppercase text-cyan-300 tracking-wider">
+                    Investido em Compras (Hoje)
+                  </span>
+                  <Scale className="w-4 h-4 text-cyan-400 shrink-0" />
+                </div>
+                <div>
+                  <h3 className="text-xl font-bold font-mono text-cyan-300 mt-1">
+                    {formatCurrency(ferroVelhoOverview.hoje.investedCompras)}
+                  </h3>
+                  <span className="text-[10.5px] font-bold text-slate-300 mt-1 block">
+                    {formatWeightKgDetailed(ferroVelhoOverview.hoje.boughtKg)} kg comprados · vira retorno na revenda
+                  </span>
+                </div>
+              </div>
+
+              {/* FV KPI 3: RETORNO DE REVENDAS + PÁTIO VIVO */}
+              <div className="bg-gradient-to-br from-emerald-950/40 via-slate-900 to-slate-950 border border-emerald-500/35 rounded-2xl p-4 flex flex-col justify-between min-h-[105px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-black uppercase text-emerald-300 tracking-wider">
+                    Revendas + Pátio Vivo
+                  </span>
+                  <TrendingUp className="w-4 h-4 text-emerald-400 shrink-0" />
+                </div>
+                <div>
+                  <h3 className="text-xl font-bold font-mono text-emerald-400 mt-1">
+                    +{formatCurrency(ferroVelhoOverview.hoje.resaleRevenue)}
+                  </h3>
+                  <span className="text-[10.5px] font-bold text-slate-300 mt-1 block">
+                    No Pátio ({formatWeightKgDetailed(ferroVelhoOverview.yard.stockKg)} kg): revenda prev. {formatCurrency(ferroVelhoOverview.yard.expectedPatioResale)}
+                  </span>
+                </div>
+              </div>
+
+              {/* FV KPI 4: LUCRO BRUTO vs PERDA ARREDONDAMENTO vs LUCRO REAL */}
+              <div className="bg-slate-900 border border-amber-500/35 rounded-2xl p-4 flex flex-col justify-between min-h-[105px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-black uppercase text-amber-300 tracking-wider">
+                    Lucro Real (Hoje)
+                  </span>
+                  <DollarSign className="w-4 h-4 text-amber-400 shrink-0" />
+                </div>
+                <div>
+                  <h3
+                    className={`text-xl font-bold font-mono mt-1 ${
+                      ferroVelhoOverview.hoje.realNetProfit >= 0 ? "text-emerald-400" : "text-amber-300"
+                    }`}
+                  >
+                    {ferroVelhoOverview.hoje.realNetProfit >= 0 ? "+" : ""}
+                    {formatCurrency(ferroVelhoOverview.hoje.realNetProfit)}
+                  </h3>
+                  <div className="mt-1 space-y-0.5 border-t border-white/10 pt-1 text-[10px] font-bold text-slate-300">
+                    <div className="flex justify-between">
+                      <span>Lucro Bruto (s/ arred.):</span>
+                      <span className="font-mono text-white">
+                        {formatCurrency(ferroVelhoOverview.hoje.grossProfitBeforeRounding)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-rose-300">
+                      <span>Perda Arredondamento:</span>
+                      <span className="font-mono">
+                        -{formatCurrency(ferroVelhoOverview.hoje.roundingLoss)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* RESUMO CONTÁBIL DIA / SEMANA / MÊS + ATALHO COMPRA RÁPIDA */}
+            <div className="bg-slate-900 border border-cyan-500/30 rounded-2xl p-3.5 text-left space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-[11px] font-black uppercase text-cyan-300 tracking-wider block">
+                    Contabilidade Ferro Velho — Peso, Investimento, Arredondamentos &amp; Lucros
+                  </span>
+                  <span className="text-[11px] text-slate-300">
+                    Compras no portão são investimento de mercadoria que geram retorno e lucro na revenda.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFerroVelhoInitialFilter("outros");
+                    setFerroVelhoInitialTab("compra_rapida");
+                    setOpMode("ferro_velho");
+                    if (onSubTabChange) onSubTabChange("ferro_velho_outros");
+                  }}
+                  className="min-h-[40px] px-3.5 py-1.5 bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-xs uppercase rounded-xl cursor-pointer shrink-0"
+                >
+                  ⚡ Compra Rápida (Portão)
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
+                {[ferroVelhoOverview.hoje, ferroVelhoOverview.semana, ferroVelhoOverview.mes].map((b) => (
+                  <div
+                    key={b.label}
+                    className="p-2.5 bg-slate-950 border border-white/10 rounded-xl space-y-1 font-mono"
+                  >
+                    <div className="flex items-center justify-between border-b border-white/10 pb-1">
+                      <span className="font-sans font-black uppercase text-cyan-300 text-[11px]">
+                        {b.label}
+                      </span>
+                      <span className="text-[10.5px] text-slate-400">
+                        Comprou {formatWeightKgDetailed(b.boughtKg)} kg · Vendeu {formatWeightKgDetailed(b.soldKg)} kg
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-400">Investido Compras:</span>
+                      <span className="text-cyan-300 font-bold">{formatCurrency(b.investedCompras)}</span>
+                    </div>
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-400">Perda Arredondando:</span>
+                      <span className="text-rose-300 font-bold">-{formatCurrency(b.roundingLoss)}</span>
+                    </div>
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-400">Revendas Recebidas:</span>
+                      <span className="text-emerald-300 font-bold">+{formatCurrency(b.resaleRevenue)}</span>
+                    </div>
+                    <div className="flex justify-between text-[11px] border-t border-white/10 pt-1 font-black">
+                      <span className="text-white">Lucro Líquido Real:</span>
+                      <span className={b.realNetProfit >= 0 ? "text-emerald-400" : "text-amber-300"}>
+                        {b.realNetProfit >= 0 ? "+" : ""}
+                        {formatCurrency(b.realNetProfit)}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
         <div id="kpi-panel-cards" className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 mb-5">
           
           {/* KPI: SALDO FINANCEIRO LÍQUIDO (with visual scale status) */}
@@ -14076,6 +14438,7 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
           </div>
 
         </div>
+        )
       )}
 
       {/* 3.2 CONTROLE DE TURNO & FECHAMENTO DIÁRIO CARD */}
@@ -20485,6 +20848,23 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
         <div className="mb-5 bg-slate-900 border border-white/10 rounded-2xl p-1.5 flex flex-wrap gap-1.5 max-w-5xl mx-auto w-full shadow-xl">
           <button
             type="button"
+            id="tab-mode-venda-rapida"
+            onClick={() => {
+              setOpMode("venda_rapida");
+              if (onSubTabChange) onSubTabChange(null);
+            }}
+            className={`flex-1 min-w-[140px] min-h-[44px] py-2.5 px-2.5 text-[10.5px] font-black uppercase tracking-wider rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation select-none active:scale-95 ${
+              opMode === "venda_rapida"
+                ? "bg-emerald-500 text-slate-950 border border-emerald-300 shadow-lg"
+                : "bg-emerald-950/35 text-emerald-300 hover:text-white hover:bg-emerald-900/40 border border-emerald-500/25"
+            }`}
+            title="Tela limpa estilo Caixa de Supermercado (Código de barras, Produto, Preço e Caixa Simples)"
+          >
+            <Zap className="w-4 h-4 shrink-0" />
+            <span>⚡ Vendas Rápidas</span>
+          </button>
+          <button
+            type="button"
             id="tab-mode-venda"
             onClick={() => {
               setOpMode("venda");
@@ -20541,7 +20921,7 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
             onClick={() => {
               if (!canAccessFerroVelho()) return;
               setFerroVelhoInitialFilter("outros");
-              setFerroVelhoInitialTab("estoque");
+              setFerroVelhoInitialTab("compra_rapida");
               setOpMode("ferro_velho");
               if (onSubTabChange) onSubTabChange("ferro_velho_outros");
             }}
@@ -20550,7 +20930,7 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                 ? "bg-gradient-to-r from-cyan-600 to-sky-600 text-white border border-cyan-300 shadow-lg shadow-cyan-500/25"
                 : "bg-cyan-950/35 text-cyan-300 hover:text-white hover:bg-cyan-900/40 border border-cyan-500/25"
             }`}
-            title="Setor 2: Centro de Reciclagem / Ferro Velho (PET, Latinhas, Plásticos, Balança, Revenda e Lucros)"
+            title="Setor 2: Compra Rápida & Centro de Reciclagem / Ferro Velho"
           >
             <Scale className="w-4 h-4 text-cyan-300 shrink-0" />
             <span>♻️ Reciclagem / Ferro Velho</span>
@@ -20751,7 +21131,55 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
       {/* 4. MAIN INTERACTIVE LAYOUT (GRID 12) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 mb-5 items-start">
         
-        {!isCashRegisterOpen && (opMode === "venda" || opMode === "manual") ? (
+        {opMode === "venda_rapida" ? (
+          <div className="lg:col-span-12 w-full text-left">
+            <PDVQuickRetailMode
+              isCashRegisterOpen={isCashRegisterOpen}
+              initialCash={initialCash}
+              currentDrawerCash={stats.currentDrawerCash}
+              activeProductsList={activeProductsList}
+              cart={cart}
+              cartTotal={cartTotal}
+              cartPaymentMethod={cartPaymentMethod}
+              setCartPaymentMethod={setCartPaymentMethod}
+              amountPaidByClient={amountPaidByClient}
+              setAmountPaidByClient={setAmountPaidByClient}
+              clientName={clientName}
+              setClientName={setClientName}
+              changeToGive={changeToGive}
+              onAddToCart={handleAddToCart}
+              onUpdateCartQty={handleUpdateCartQty}
+              onRemoveFromCart={handleRemoveFromCart}
+              onClearCart={handleClearCart}
+              onCheckout={() => {
+                if (cartPaymentMethod === "dinheiro" && !amountPaidByClient.trim()) {
+                  handleCheckout(undefined, cartTotal);
+                } else {
+                  handleCheckout();
+                }
+              }}
+              onOpenScanner={() => setIsScannerOpen(true)}
+              onOpenQuick4Digits={() => {
+                setQuickRegCode("");
+                setIsQuickRegisterModalOpen(true);
+              }}
+              onOpenCashierModal={() => setIsOpeningCashierModalOpen(true)}
+              onCloseCashierModal={() => {
+                setPhysicalCashInput(stats.currentDrawerCash.toFixed(2).replace(".", ","));
+                setNextDayFloatInput(initialCash.toFixed(2).replace(".", ","));
+                setIsClosingCashierModalOpen(true);
+              }}
+              onQuickCashAdjustment={handleQuickCashAdjustment}
+              onSwitchToFullMode={() => {
+                setOpMode("venda");
+                if (onSubTabChange) onSubTabChange(null);
+              }}
+              formatCurrency={formatCurrency}
+              parsePortugueseNumber={parsePortugueseNumber}
+              showNotification={showNotification}
+            />
+          </div>
+        ) : !isCashRegisterOpen && (opMode === "venda" || opMode === "manual") ? (
           <div className="lg:col-span-12 w-full flex justify-center py-2 sm:py-6">
             <PDVAberturaCaixa
               onConfirmOpen={(val, details) => handleOpenCashier(val, details)}
@@ -21125,7 +21553,7 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                   type="button"
                   onClick={() => {
                     setFerroVelhoInitialFilter("outros");
-                    setFerroVelhoInitialTab("estoque");
+                    setFerroVelhoInitialTab("compra_rapida");
                   }}
                   className={`min-h-[44px] px-3.5 py-2 active:scale-95 font-black text-xs uppercase rounded-xl border transition-all flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation select-none ${
                     ferroVelhoInitialFilter === "outros"

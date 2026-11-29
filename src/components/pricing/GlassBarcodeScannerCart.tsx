@@ -77,6 +77,7 @@ import {
 import { SmartNumericInput } from "./SmartNumericInput";
 import { PlasticRecyclingGuidePanel } from "./PlasticRecyclingGuidePanel";
 import { RecyclingReportsPanel } from "./RecyclingReportsPanel";
+import { ScrapQuickBuyPanel } from "./ScrapQuickBuyPanel";
 import { CarrocinhaConfirmedLine, CarrocinhaDailySaleModal } from "./CarrocinhaDailySaleModal";
 import {
   getDefaultCycleStartIso,
@@ -1320,7 +1321,7 @@ interface Props {
   sellPricePerTon?: number; // Preço pago pela usina (ex: R$ 150/ton = R$ 0,15/kg)
   onSetSellPricePerTon?: (price: number) => void;
   buyerName?: string;
-  initialActiveTab?: "carrinho" | "caderninho" | "estoque" | "cargas" | "guia_plasticos" | "relatorios";
+  initialActiveTab?: "compra_rapida" | "carrinho" | "caderninho" | "estoque" | "cargas" | "guia_plasticos" | "relatorios";
   initialYardControlFilter?: "vidro" | "outros";
   onAddItemsToYardStock?: (itemsToAdd: { name: string; quantity: number; weightKg: number; costPaid: number }[]) => void;
   onYardSummaryChange?: (summary: GlassYardSummary) => void;
@@ -2005,10 +2006,13 @@ export function GlassBarcodeScannerCart({
     return [];
   });
 
-  // Aba ativa: "carrinho" | "caderninho" | "estoque" | "cargas" | "guia_plasticos" | "relatorios"
-  const [activeTab, setActiveTab] = useState<"carrinho" | "caderninho" | "estoque" | "cargas" | "guia_plasticos" | "relatorios">(() => {
+  // Aba ativa: "compra_rapida" | "carrinho" | "caderninho" | "estoque" | "cargas" | "guia_plasticos" | "relatorios"
+  const [activeTab, setActiveTab] = useState<
+    "compra_rapida" | "carrinho" | "caderninho" | "estoque" | "cargas" | "guia_plasticos" | "relatorios"
+  >(() => {
     const saved = loadPersistedString("pdv_dw_yard_active_tab_v1", "");
     if (
+      saved === "compra_rapida" ||
       saved === "carrinho" ||
       saved === "caderninho" ||
       saved === "estoque" ||
@@ -2018,7 +2022,8 @@ export function GlassBarcodeScannerCart({
     ) {
       return saved;
     }
-    return initialActiveTab || "carrinho";
+    if (initialActiveTab) return initialActiveTab;
+    return initialYardControlFilter === "outros" ? "compra_rapida" : "carrinho";
   });
 
   useEffect(() => {
@@ -2031,7 +2036,7 @@ export function GlassBarcodeScannerCart({
     if (initialActiveTab && initialActiveTab !== prevInitialActiveTabRef.current) {
       prevInitialActiveTabRef.current = initialActiveTab;
       setActiveTab(initialActiveTab);
-      if (initialActiveTab === "guia_plasticos") {
+      if (initialActiveTab === "compra_rapida" || initialActiveTab === "guia_plasticos") {
         setActiveSector("reciclagem");
         setYardControlFilter("outros");
       } else if (initialActiveTab === "carrinho") {
@@ -7897,7 +7902,52 @@ export function GlassBarcodeScannerCart({
 
   return (
     <div className={`space-y-5 text-left font-sans ${cart.length > 0 ? "pb-28" : ""}`}>
-      {/* CABEÇALHO DO PÁTIO & RECICLAGEM */}
+      {/* CABEÇALHO COMPACTO NA ABA COMPRA RÁPIDA (SEM TEXTÃO) OU CABEÇALHO COMPLETO NAS DEMAIS ABAS */}
+      {activeTab === "compra_rapida" ? (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-bold text-white truncate">
+              ♻️ Ferro Velho · Compra Rápida (Portão)
+            </h2>
+            <p className="text-xs text-slate-400">
+              Pátio: {formatWeightKgDetailed(recyclingProfitAccounting.totals.stockKg)} kg · Investido: R${" "}
+              {recyclingProfitAccounting.totals.stockInvestedAmount.toFixed(2).replace(".", ",")} · Revenda Est.: R${" "}
+              {recyclingProfitAccounting.totals.stockResaleValue.toFixed(2).replace(".", ",")}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSector("vidros");
+                setYardControlFilter("vidro");
+                setActiveTab("carrinho");
+              }}
+              className="min-h-[44px] px-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-emerald-300 cursor-pointer whitespace-nowrap"
+            >
+              🍾 Ir p/ Vidros
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSector("reciclagem");
+                setYardControlFilter("outros");
+                setActiveTab("estoque");
+              }}
+              className="min-h-[44px] px-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer whitespace-nowrap"
+            >
+              ⚖️ Painel Completo
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenRefNotesPhotosModal()}
+              className="min-h-[44px] px-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-amber-300 cursor-pointer whitespace-nowrap"
+            >
+              📝 Notas &amp; Fotos
+            </button>
+          </div>
+        </div>
+      ) : (
       <div className="bg-gradient-to-r from-emerald-950 via-slate-900 to-teal-950 border-2 border-emerald-500/40 rounded-3xl p-5 sm:p-6 shadow-2xl relative overflow-hidden">
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
           <div className="space-y-2">
@@ -8169,7 +8219,7 @@ export function GlassBarcodeScannerCart({
               setActiveSector("reciclagem");
               setYardControlFilter("outros");
               if (activeTab === "carrinho") {
-                setActiveTab("estoque");
+                setActiveTab("compra_rapida");
               }
             }}
             className={`min-h-[58px] px-4 py-3 rounded-2xl border-2 text-left transition-all flex items-center justify-between gap-3 cursor-pointer touch-manipulation select-none active:scale-[0.99] ${
@@ -8512,6 +8562,7 @@ export function GlassBarcodeScannerCart({
         </div>
         )}
       </div>
+      )}
 
       {/* ABAS DO SISTEMA PÁTIO DE VIDROS & FERRO VELHO */}
       <div className="flex items-center gap-1.5 p-1.5 bg-slate-900 border border-white/10 rounded-2xl overflow-x-auto">
@@ -8524,6 +8575,7 @@ export function GlassBarcodeScannerCart({
               { id: "relatorios", label: "📊 Relatórios & Baixa do Dia", badge: null }
             ]
           : [
+              { id: "compra_rapida", label: "⚡ Compra Rápida (Portão)", badge: scrapBasket.length > 0 ? `${scrapBasket.length}` : null },
               { id: "estoque", label: "⚖️ Balança, Compras & Lucros (Ferro Velho)", badge: `${formatWeightKgDetailed(otherMaterialsTotalKg)} kg${otherMaterialsTotalLiters > 0 ? ` • ${formatWeightKgDetailed(otherMaterialsTotalLiters)} L` : ""}` },
               { id: "relatorios", label: "📊 Relatórios & Baixa do Dia", badge: scrapSalesHistory.filter((s) => !s.isCancelled).length > 0 ? `${scrapSalesHistory.filter((s) => !s.isCancelled).length}` : null },
               { id: "caderninho", label: "📖 Caderninho dos Colaboradores", badge: caderninhoTotals.totalPendingAll > 0 ? `R$ ${caderninhoTotals.totalPendingAll.toFixed(0)}` : null },
@@ -8535,9 +8587,12 @@ export function GlassBarcodeScannerCart({
             key={tab.id}
             type="button"
             onClick={() => {
-              const targetTab = tab.id as "carrinho" | "caderninho" | "estoque" | "cargas" | "guia_plasticos" | "relatorios";
+              const targetTab = tab.id as "compra_rapida" | "carrinho" | "caderninho" | "estoque" | "cargas" | "guia_plasticos" | "relatorios";
               setActiveTab(targetTab);
-              if (targetTab === "estoque") {
+              if (targetTab === "compra_rapida") {
+                setActiveSector("reciclagem");
+                setYardControlFilter("outros");
+              } else if (targetTab === "estoque") {
                 setYardControlFilter(activeSector === "reciclagem" ? "outros" : "vidro");
               } else if (targetTab === "carrinho") {
                 setActiveSector("vidros");
@@ -8568,6 +8623,35 @@ export function GlassBarcodeScannerCart({
           </button>
         ))}
       </div>
+
+      {/* ========================================================= */}
+      {/* ABA RÁPIDA: COMPRA NO PORTÃO (FERRO VELHO LIMPO & DIRETO) */}
+      {/* ========================================================= */}
+      {activeTab === "compra_rapida" && (
+        <ScrapQuickBuyPanel
+          materials={otherScrapMaterials}
+          collaborators={collaborators}
+          selectedCollabId={selectedCollabId}
+          onSelectCollabId={setSelectedCollabId}
+          collabMode={scrapCollabMode}
+          onChangeCollabMode={setScrapCollabMode}
+          customCollabName={scrapCustomCollabName}
+          onChangeCustomCollabName={setScrapCustomCollabName}
+          scrapBasket={scrapBasket}
+          onAddItemToBasket={handleAddItemToScrapBasket}
+          onRemoveBasketItem={(id) => setScrapBasket((prev) => prev.filter((item) => item.id !== id))}
+          onClearBasket={() => setScrapBasket([])}
+          onCommitPurchase={commitScrapItemsWithAdjustments}
+          recentPurchases={purchaseHistory}
+          onOpenReceipt={(ticket) => setLastPurchaseReceipt(ticket)}
+          onSwitchToFullScale={() => {
+            setActiveSector("reciclagem");
+            setYardControlFilter("outros");
+            setActiveTab("estoque");
+          }}
+          showNotification={showNotification}
+        />
+      )}
 
       {/* ========================================================= */}
       {/* ABA 1: CARRINHO & BIPAR GARRAFAS MISTURADAS               */}
