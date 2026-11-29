@@ -1400,10 +1400,12 @@ export function buildCycleClosureWhatsAppText(c: RecyclingCashCycleClosure): str
 
 export function buildDailyReportReceiptPayload({
   report,
+  cashHealth,
   storeName,
   storeCnpj
 }: {
   report: ComputedRecyclingReport;
+  cashHealth?: CashCycleHealthSummary;
   storeName: string;
   storeCnpj?: string;
 }): ThermalCanvasReceiptPayload {
@@ -1494,9 +1496,226 @@ export function buildDailyReportReceiptPayload({
       { label: "ENTROU VENDAS:", value: `R$ ${formatBrl(report.soldTotalRevenue)}`, bold: true },
       { label: "GASTO PAGANDO:", value: `R$ ${formatBrl(report.totalCashPaidOut)}`, bold: true },
       { label: "COLETA PROPRIA 100%:", value: `R$ ${formatBrl(report.own100PercentValue)}`, bold: true },
-      { label: "LUCRO NAS BAIXAS:", value: `R$ ${formatBrl(report.soldTotalProfit)}`, big: true, bold: true }
+      { label: "LUCRO NAS BAIXAS:", value: `R$ ${formatBrl(report.soldTotalProfit)}`, big: true, bold: true },
+      ...(cashHealth
+        ? [
+            { label: "LUCRO REAL CICLO:", value: `${cashHealth.realNetProfit >= 0 ? "+" : ""}R$ ${formatBrl(cashHealth.realNetProfit)}`, bold: true },
+            { label: "LIVRE NA GAVETA:", value: `R$ ${formatBrl(cashHealth.cashFreeAfterDebt)}`, big: true, bold: true }
+          ]
+        : [])
     ],
     footerNote: "Fechamento diario / acumulado — Carrocinha & Patio",
     copies: 1
   };
 }
+
+export function buildCashBalanceReceiptPayload({
+  cashHealth,
+  reinvestGoal,
+  storeName,
+  storeCnpj
+}: {
+  cashHealth: CashCycleHealthSummary;
+  reinvestGoal?: number;
+  storeName: string;
+  storeCnpj?: string;
+}): ThermalCanvasReceiptPayload {
+  const safeReinvest = Math.max(0, roundCurrencyBrl(reinvestGoal || 0));
+  const personalLeft = Number((cashHealth.cashFreeAfterDebt - safeReinvest).toFixed(2));
+  const startLabel = Number.isFinite(Date.parse(cashHealth.cycleStartedAtIso))
+    ? new Date(cashHealth.cycleStartedAtIso).toLocaleString("pt-BR")
+    : "Ciclo Atual";
+
+  const lines: ThermalCanvasReceiptPayload["lines"] = [
+    {
+      left: "1. ABERTURA DO CAIXA",
+      right: `R$ ${formatBrl(cashHealth.openingFloat)}`,
+      detail: "Dinheiro inicial colocado para comprar",
+      bold: true
+    },
+    ...(cashHealth.suprimentosTotal > 0
+      ? [
+          {
+            left: "SUPRIMENTOS (+)",
+            right: `+R$ ${formatBrl(cashHealth.suprimentosTotal)}`,
+            detail: "Reforço colocado no caixa",
+            bold: true
+          }
+        ]
+      : []),
+    {
+      left: "2. RETORNO DA REVENDA",
+      right: `+R$ ${formatBrl(cashHealth.resaleCashReturned)}`,
+      detail: `Vendido: ${formatWeightKgDetailed(cashHealth.soldKg)} kg${cashHealth.soldLiters > 0 ? ` + ${formatWeightKgDetailed(cashHealth.soldLiters)} L` : ""}`,
+      bold: true
+    },
+    {
+      left: "3. COMPRAS RECICLAGEM",
+      right: `R$ ${formatBrl(cashHealth.collabSpentTotal)}`,
+      detail: `Pago portão: R$ ${formatBrl(cashHealth.cashPaidOut)} | Caderninho: R$ ${formatBrl(cashHealth.collabCaderninhoAdded)}`,
+      bold: true
+    },
+    {
+      left: "4. LUCRO REAL CICLO",
+      right: `${cashHealth.realNetProfit >= 0 ? "+" : ""}R$ ${formatBrl(cashHealth.realNetProfit)}`,
+      detail: `Retorno R$ ${formatBrl(cashHealth.resaleCashReturned)} - Compras R$ ${formatBrl(cashHealth.collabSpentTotal)}`,
+      bold: true
+    },
+    {
+      left: "5. RETIRADAS / SANGRIAS",
+      right: `-R$ ${formatBrl(cashHealth.sangriasFiadoTotal)}`,
+      detail:
+        cashHealth.profitAfterWithdrawals >= 0
+          ? `Sobra do lucro: +R$ ${formatBrl(cashHealth.profitAfterWithdrawals)}`
+          : `Mordeu R$ ${formatBrl(Math.abs(cashHealth.profitAfterWithdrawals))} do capital!`,
+      bold: true
+    },
+    {
+      left: "6. RESERVA CADERNINHO",
+      right: `-R$ ${formatBrl(cashHealth.livePendingCaderninhoDebt)}`,
+      detail: "Dinheiro do colaborador (separe antes)",
+      bold: true
+    }
+  ];
+
+  cashHealth.cycleAdjustments.slice(0, 10).forEach((adj) => {
+    lines.push({
+      left: `${adj.kind === "suprimento" ? "+" : "-"} ${adj.description.toUpperCase().slice(0, 22)}`,
+      right: `R$ ${formatBrl(adj.amount)}`,
+      detail: `${adj.timestamp} (${adj.paymentMethod === "pix" ? "Pix" : "Dinheiro"})`,
+      bold: false
+    });
+  });
+
+  if (safeReinvest > 0) {
+    lines.push({
+      left: "VOLTAR P/ CAIXA AMANHA",
+      right: `R$ ${formatBrl(safeReinvest)}`,
+      detail:
+        personalLeft >= 0
+          ? `Sobra livre p/ voce hoje: R$ ${formatBrl(personalLeft)}`
+          : `Faltam R$ ${formatBrl(Math.abs(personalLeft))} p/ completar meta`,
+      bold: true
+    });
+  }
+
+  return {
+    title: "BALANCO DO CAIXA DO DIA",
+    subtitle: "RAIO-X FERRO VELHO & RECICLAGEM",
+    storeName: storeName || "FERRO VELHO & RECICLAGEM DW",
+    storeCnpj,
+    dateStr: new Date().toLocaleString("pt-BR"),
+    ticketId: `BAL-${toLocalDateKey(new Date()).replace(/-/g, "")}`,
+    collaboratorName: `CICLO DESDE ${startLabel}`,
+    statusLabel: "BALANCO DE CAIXA",
+    extraMeta: [
+      `COMPRADO: ${formatWeightKgDetailed(cashHealth.boughtKg)} kg${cashHealth.boughtLiters > 0 ? ` + ${formatWeightKgDetailed(cashHealth.boughtLiters)} L` : ""}`,
+      `ESTOQUE PATIO: R$ ${formatBrl(cashHealth.yardStockResaleValue)}`
+    ],
+    lines,
+    summaryLines: [
+      {
+        label: "LUCRO REAL RECICLAGEM:",
+        value: `${cashHealth.realNetProfit >= 0 ? "+" : ""}R$ ${formatBrl(cashHealth.realNetProfit)}`,
+        bold: true
+      },
+      {
+        label: "RETIRADAS / SANGRIAS:",
+        value: `-R$ ${formatBrl(cashHealth.sangriasFiadoTotal)}`,
+        bold: true
+      },
+      {
+        label: "RESERVA CADERNINHO:",
+        value: `-R$ ${formatBrl(cashHealth.livePendingCaderninhoDebt)}`,
+        bold: true
+      },
+      {
+        label: "DINHEIRO LIVRE GAVETA:",
+        value: `R$ ${formatBrl(cashHealth.cashFreeAfterDebt)}`,
+        big: true,
+        bold: true
+      }
+    ],
+    footerNote: "Balanco financeiro do caixa — Ferro Velho DW",
+    copies: 1
+  };
+}
+
+export function buildCycleClosureReceiptPayload({
+  closure,
+  storeName,
+  storeCnpj
+}: {
+  closure: RecyclingCashCycleClosure;
+  storeName: string;
+  storeCnpj?: string;
+}): ThermalCanvasReceiptPayload {
+  const profitAfterDraw = Number((closure.realNetProfit - (closure.sangriasFiadoTotal || 0)).toFixed(2));
+  const lines: ThermalCanvasReceiptPayload["lines"] = [
+    {
+      left: "ABERTURA DO CAIXA",
+      right: `R$ ${formatBrl(closure.openingFloat)}`,
+      bold: true
+    },
+    ...((closure.suprimentosTotal || 0) > 0
+      ? [{ left: "SUPRIMENTOS (+)", right: `+R$ ${formatBrl(closure.suprimentosTotal || 0)}`, bold: true }]
+      : []),
+    {
+      left: "RETORNO DAS REVENDAS",
+      right: `+R$ ${formatBrl(closure.resaleCashReturned)}`,
+      detail: `${formatWeightKgDetailed(closure.soldKg)} kg${closure.soldLiters > 0 ? ` + ${formatWeightKgDetailed(closure.soldLiters)} L` : ""}`,
+      bold: true
+    },
+    {
+      left: "TOTAL COMPRADO",
+      right: `R$ ${formatBrl(closure.collabSpentTotal)}`,
+      detail: `Pago na hora/acertos: R$ ${formatBrl(closure.cashPaidOut)}`,
+      bold: true
+    },
+    ...((closure.sangriasFiadoTotal || 0) > 0
+      ? [
+          {
+            left: "RETIRADAS / SANGRIAS",
+            right: `-R$ ${formatBrl(closure.sangriasFiadoTotal || 0)}`,
+            detail: `Lucro após retiradas: ${profitAfterDraw >= 0 ? "+" : ""}R$ ${formatBrl(profitAfterDraw)}`,
+            bold: true
+          }
+        ]
+      : []),
+    {
+      left: "RESERVA CADERNINHO",
+      right: `-R$ ${formatBrl(closure.pendingDebtReserved)}`,
+      detail: "Saldo pendente separado",
+      bold: true
+    }
+  ];
+
+  return {
+    title: "FECHAMENTO DE CAIXA",
+    subtitle: "CICLO ENCERRADO — FERRO VELHO",
+    storeName: storeName || "FERRO VELHO & RECICLAGEM DW",
+    storeCnpj,
+    dateStr: closure.closedAtLabel,
+    ticketId: closure.id.slice(-8).toUpperCase(),
+    collaboratorName: "FECHAMENTO DO DIA",
+    statusLabel: "CAIXA FECHADO",
+    extraMeta: closure.notes ? [`OBS: ${closure.notes}`] : undefined,
+    lines,
+    summaryLines: [
+      {
+        label: "LUCRO REAL CICLO:",
+        value: `${closure.realNetProfit >= 0 ? "+" : ""}R$ ${formatBrl(closure.realNetProfit)}`,
+        bold: true
+      },
+      {
+        label: "LIVRE P/ RECOMECAR:",
+        value: `R$ ${formatBrl(closure.cashFreeAfterDebt)}`,
+        big: true,
+        bold: true
+      }
+    ],
+    footerNote: "Comprovante de Fechamento de Caixa — Ferro Velho DW",
+    copies: 1
+  };
+}
+

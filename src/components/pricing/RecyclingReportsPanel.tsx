@@ -24,6 +24,8 @@ import {
 } from "lucide-react";
 import { formatBrl, formatWeightKgDetailed, roundCurrencyBrl } from "../../utils/scrapHardwareHelper";
 import {
+  buildCashBalanceReceiptPayload,
+  buildCycleClosureReceiptPayload,
   buildCycleClosureWhatsAppText,
   buildDailyReportReceiptPayload,
   buildDailyReportWhatsAppText,
@@ -78,6 +80,7 @@ interface RecyclingReportsPanelProps {
   onOpenGlassDispatchModal: () => void;
   onPrintReport57mm: (payload: ThermalCanvasReceiptPayload) => void;
   onDownloadReportPng: (payload: ThermalCanvasReceiptPayload, dateTag: string) => void;
+  onShareFunPrint57mm: (payload: ThermalCanvasReceiptPayload, dateTag: string) => void;
   onShareReportWhatsApp: (text: string) => void;
 }
 
@@ -108,6 +111,7 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
   onOpenGlassDispatchModal,
   onPrintReport57mm,
   onDownloadReportPng,
+  onShareFunPrint57mm,
   onShareReportWhatsApp
 }) => {
   const [period, setPeriod] = useState<ReportPeriodFilter>("hoje");
@@ -174,6 +178,15 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
   const handleBuildPayload = (): ThermalCanvasReceiptPayload =>
     buildDailyReportReceiptPayload({
       report,
+      cashHealth,
+      storeName,
+      storeCnpj
+    });
+
+  const handleBuildCashBalancePayload = (): ThermalCanvasReceiptPayload =>
+    buildCashBalanceReceiptPayload({
+      cashHealth,
+      reinvestGoal: roundCurrencyBrl(parseFloat(reinvestGoalDraft.replace(",", ".")) || 0),
       storeName,
       storeCnpj
     });
@@ -325,12 +338,21 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
 
             <button
               type="button"
-              onClick={() => onDownloadReportPng(handleBuildPayload(), dateTagForFile)}
+              onClick={() => onDownloadReportPng(handleBuildPayload(), `relatorio_${dateTagForFile}`)}
               disabled={isGeneratingFunPrint}
               className="min-h-[44px] px-3.5 py-2 bg-slate-950 hover:bg-slate-800 text-cyan-300 font-bold text-xs rounded-xl border border-cyan-500/35 flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <Download className="w-4 h-4" />
               <span>PNG Inteira</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onShareFunPrint57mm(handleBuildPayload(), `relatorio_${dateTagForFile}`)}
+              disabled={isGeneratingFunPrint}
+              className="min-h-[44px] px-3.5 py-2 bg-pink-500 hover:bg-pink-400 text-white font-black text-xs rounded-xl flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              <span>🐱 Fun Print</span>
             </button>
 
             <button
@@ -812,6 +834,45 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
           );
         })()}
 
+        {/* BARRA DE IMPRESSÃO / PNG / FUN PRINT DO BALANÇO DO CAIXA DO DIA */}
+        <div className="p-3 bg-slate-950/90 rounded-2xl border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="text-xs">
+            <strong className="text-emerald-300 font-black block">
+              🧾 Balanço do Caixa do Dia (Abertura, Lucro Real, Retiradas e Sobra)
+            </strong>
+            <span className="text-[11px] text-slate-400">
+              Baixe a notinha inteira em PNG ou envie direto para a mini impressora Fun Print / iBleem.
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onShareFunPrint57mm(handleBuildCashBalancePayload(), `balanco_caixa_${report.todayKey}`)}
+              disabled={isGeneratingFunPrint}
+              className="min-h-[40px] px-3 py-1.5 bg-pink-500 hover:bg-pink-400 text-white font-black text-xs rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <span>🐱 Fun Print (Balanço)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onDownloadReportPng(handleBuildCashBalancePayload(), `balanco_caixa_${report.todayKey}`)}
+              disabled={isGeneratingFunPrint}
+              className="min-h-[40px] px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-cyan-300 font-black text-xs rounded-xl border border-cyan-500/40 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Baixar PNG (Balanço)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onPrintReport57mm(handleBuildCashBalancePayload())}
+              className="min-h-[40px] px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl border border-white/15 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5 text-emerald-400" />
+              <span>57mm</span>
+            </button>
+          </div>
+        </div>
+
         {/* LISTA RÁPIDA DE SUPRIMENTOS E SANGRIAS/FIADOS LANÇADOS NESTE CICLO */}
         {cashHealth.cycleAdjustments.length > 0 && (
           <div className="p-3 bg-slate-950 rounded-2xl border border-white/10 space-y-2 text-xs">
@@ -983,8 +1044,8 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
                     </div>
                     {cl.notes && <div className="text-[10.5px] text-slate-400">Obs: {cl.notes}</div>}
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="text-right font-mono">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <div className="text-right font-mono mr-1">
                       <span className="block font-black text-emerald-300">
                         Livre: R$ {formatBrl(cl.cashFreeAfterDebt)}
                       </span>
@@ -992,6 +1053,33 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
                         Lucro: {cl.realNetProfit >= 0 ? "+" : ""}R$ {formatBrl(cl.realNetProfit)}
                       </span>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onShareFunPrint57mm(
+                          buildCycleClosureReceiptPayload({ closure: cl, storeName, storeCnpj }),
+                          `fechamento_${cl.id.slice(-6)}`
+                        )
+                      }
+                      disabled={isGeneratingFunPrint}
+                      className="min-h-[34px] px-2.5 bg-pink-500 hover:bg-pink-400 text-white font-black text-[11px] rounded-lg cursor-pointer disabled:opacity-50"
+                    >
+                      🐱 Fun Print
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onDownloadReportPng(
+                          buildCycleClosureReceiptPayload({ closure: cl, storeName, storeCnpj }),
+                          `fechamento_${cl.id.slice(-6)}`
+                        )
+                      }
+                      disabled={isGeneratingFunPrint}
+                      className="min-h-[34px] px-2.5 bg-slate-950 hover:bg-slate-800 text-cyan-300 font-black text-[11px] rounded-lg border border-cyan-500/35 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>PNG</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => onShareReportWhatsApp(buildCycleClosureWhatsAppText(cl))}

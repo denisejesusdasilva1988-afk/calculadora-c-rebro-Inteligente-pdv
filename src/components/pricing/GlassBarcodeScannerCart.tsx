@@ -14533,15 +14533,35 @@ export function GlassBarcodeScannerCart({
             );
           }}
           onDownloadReportPng={async (payload, dateTag) => {
+            await openFullReceiptPngPreviewAndDownload({
+              title: payload.title || "Balanço / Relatório do Dia",
+              subtitle: payload.subtitle || "Ferro Velho & Reciclagem",
+              copies: 1,
+              buildForCopies: async (copies) => {
+                const blob = await generateMiniPrint57mmPngBlob({ ...payload, copies });
+                return { blob, filename: `${dateTag}_57mm.png` };
+              }
+            });
+          }}
+          onShareFunPrint57mm={async (payload, dateTag) => {
             setIsGeneratingFunPrint(true);
             try {
-              const blob = await generateMiniPrint57mmPngBlob(payload);
-              await downloadReceiptPngDirect(blob, `relatorio_reciclagem_${dateTag}_57mm.png`);
+              const blob = await generateMiniPrint57mmPngBlob({ ...payload, copies: 1 });
+              const res = await shareOrDownloadReceiptPng(
+                blob,
+                `${dateTag}_57mm.png`,
+                payload.title || "Balanço do Dia 57mm"
+              );
               if (showNotification) {
-                showNotification("Imagem inteira do relatório 57mm baixada! Abra no iBleem ou Fun Print. 📥", "success");
+                showNotification(
+                  res === "shared"
+                    ? "Notinha 57mm enviada! Escolha Fun Print ou iBleem para imprimir. 🐱🖨️"
+                    : "Notinha 57mm salva nos Downloads! Abra no app Fun Print -> Imprimir Imagem. 🐱📥",
+                  "success"
+                );
               }
             } catch (err: any) {
-              if (showNotification) showNotification(err?.message || "Erro ao gerar imagem 57mm do relatório.", "error");
+              if (showNotification) showNotification(err?.message || "Erro ao gerar notinha 57mm para Fun Print.", "error");
             } finally {
               setIsGeneratingFunPrint(false);
             }
