@@ -1556,7 +1556,7 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
   }, [ferroVelhoInitialFilter]);
 
   const [opMode, setOpMode] = useState<"venda" | "venda_rapida" | "manual" | "estoque" | "relatorios" | "cadastro_produtos" | "ficha_tecnica" | "clientes" | "proprietario" | "fiado" | "taxas" | "impressoras" | "orcamentos" | "cupons" | "ferro_velho">(() => {
-    if (onlyCheckout) return "venda";
+    if (onlyCheckout) return "venda_rapida";
     if (
       activeSubTab === "ferro_velho" ||
       activeSubTab === "ferro_velho_outros" ||
@@ -1618,7 +1618,7 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
       const savedMode = localStorage.getItem("pdv_op_mode_v1");
       if (savedMode) return savedMode as any;
     } catch {}
-    return "venda";
+    return selectedNiche === "ferro_velho_vidros" ? "ferro_velho" : "venda_rapida";
   });
 
   useEffect(() => {
@@ -1631,9 +1631,24 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
 
   useEffect(() => {
     if (onlyCheckout) {
-      setOpMode("venda");
+      setOpMode("venda_rapida");
     }
   }, [onlyCheckout]);
+
+  const [pdvCleanMode, setPdvCleanMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("pdv_clean_mode_v1");
+      return saved !== null ? saved === "true" : true;
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("pdv_clean_mode_v1", pdvCleanMode ? "true" : "false");
+    } catch {}
+  }, [pdvCleanMode]);
+  const [showCleanBalanceDrawer, setShowCleanBalanceDrawer] = useState(false);
 
   const [yardSummaryVersion, setYardSummaryVersion] = useState(0);
 
@@ -2792,7 +2807,7 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
           activeSubTab === "balanca_reciclagem" ||
           activeSubTab === "reciclagem"
         ) {
-          setFerroVelhoInitialTab("estoque");
+          setFerroVelhoInitialTab(activeSubTab === "balanca_reciclagem" ? "estoque" : "compra_rapida");
           setFerroVelhoInitialFilter("outros");
         } else {
           setFerroVelhoInitialTab("carrinho");
@@ -4917,12 +4932,13 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
 
   const handleCancelFerroVelhoEventFromPDV = useCallback((eventId: string, reason?: string) => {
     if (!eventId) return;
+    const matchesEvent = (txId: string) => txId === eventId || txId.startsWith(`${eventId}__`);
     setTransactions((prev) => {
-      const target = prev.find((t) => t.id === eventId);
-      if (!target || target.isDeleted) return prev;
+      const hasActiveTarget = prev.some((t) => matchesEvent(t.id) && !t.isDeleted);
+      if (!hasActiveTarget) return prev;
       const reasonSuffix = reason?.trim() ? ` (${reason.trim()})` : "";
       const nextTxs = prev.map((tx) => {
-        if (tx.id === eventId) {
+        if (matchesEvent(tx.id) && !tx.isDeleted) {
           return {
             ...tx,
             isDeleted: true,
@@ -13224,9 +13240,173 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
     <div
       key="pdv-module-container"
       id="pdv-root-element"
-      className="p-4 sm:p-6 bg-slate-950 border border-white/5 rounded-3xl min-h-[75vh] pb-36 text-slate-100 font-sans animate-in fade-in duration-200 text-left"
+      className="p-2.5 sm:p-5 bg-slate-950 border border-white/5 rounded-3xl min-h-[75vh] pb-32 text-slate-100 font-sans animate-in fade-in duration-200 text-left overflow-x-hidden max-w-full"
     >
-      {/* 1. TOP TITLE BLOCK */}
+      {/* MODO CLEAN TOP BAR: ZERO SCROLL PARA VENDAS RÁPIDAS & FERRO VELHO */}
+      <div className="mb-3 space-y-2">
+        <div className="bg-slate-900 border border-white/10 rounded-2xl p-1.5 flex flex-wrap items-center gap-1.5 shadow-lg">
+          <button
+            type="button"
+            id="clean-top-venda-rapida"
+            onClick={() => {
+              setOpMode("venda_rapida");
+              if (onSubTabChange) onSubTabChange(null);
+            }}
+            className={`flex-1 min-w-[130px] min-h-[44px] px-3 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation active:scale-95 ${
+              opMode === "venda_rapida"
+                ? "bg-emerald-500 text-slate-950 shadow-md"
+                : "bg-slate-950 text-emerald-300 border border-emerald-500/25 hover:text-white"
+            }`}
+          >
+            <Zap className="w-4 h-4 shrink-0" />
+            <span>⚡ Vendas Rápidas</span>
+          </button>
+
+          <button
+            type="button"
+            id="clean-top-ferro-velho"
+            onClick={() => {
+              if (!canAccessFerroVelho()) return;
+              setFerroVelhoInitialFilter("outros");
+              setFerroVelhoInitialTab("compra_rapida");
+              setOpMode("ferro_velho");
+              if (onSubTabChange) onSubTabChange("ferro_velho_outros");
+            }}
+            className={`flex-1 min-w-[135px] min-h-[44px] px-3 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation active:scale-95 ${
+              opMode === "ferro_velho" && ferroVelhoInitialFilter === "outros"
+                ? "bg-cyan-500 text-slate-950 shadow-md"
+                : "bg-slate-950 text-cyan-300 border border-cyan-500/25 hover:text-white"
+            }`}
+          >
+            <Scale className="w-4 h-4 shrink-0" />
+            <span>♻️ Ferro Velho</span>
+          </button>
+
+          <button
+            type="button"
+            id="clean-top-vidros"
+            onClick={() => {
+              if (!canAccessFerroVelho()) return;
+              setFerroVelhoInitialFilter("vidro");
+              setFerroVelhoInitialTab("carrinho");
+              setOpMode("ferro_velho");
+              if (onSubTabChange) onSubTabChange("ferro_velho");
+            }}
+            className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation active:scale-95 ${
+              opMode === "ferro_velho" && ferroVelhoInitialFilter !== "outros"
+                ? "bg-emerald-400 text-slate-950 shadow-md"
+                : "bg-slate-950 text-emerald-300 border border-emerald-500/25 hover:text-white"
+            }`}
+          >
+            <Recycle className="w-4 h-4 shrink-0" />
+            <span>🍾 Vidros</span>
+          </button>
+
+          <button
+            type="button"
+            id="clean-top-balanco-toggle"
+            onClick={() => setShowCleanBalanceDrawer((v) => !v)}
+            className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation active:scale-95 border ${
+              showCleanBalanceDrawer || opMode === "relatorios"
+                ? "bg-purple-600 text-white border-purple-400"
+                : "bg-slate-950 text-purple-300 border-purple-500/25 hover:text-white"
+            }`}
+          >
+            <BarChart className="w-4 h-4 shrink-0" />
+            <span>Balanço &amp; BI</span>
+          </button>
+
+          <button
+            type="button"
+            id="clean-top-more-tabs"
+            onClick={() => setPdvCleanMode((v) => !v)}
+            className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation active:scale-95 border ${
+              !pdvCleanMode
+                ? "bg-amber-500 text-slate-950 border-amber-300"
+                : "bg-slate-950 text-slate-200 border-white/15 hover:text-white"
+            }`}
+            title={pdvCleanMode ? "Abrir todas as abas e configurações completas" : "Voltar para o Modo Clean no topo"}
+          >
+            <span>{pdvCleanMode ? "⚙️ Mais Abas" : "✕ Modo Clean"}</span>
+          </button>
+        </div>
+
+        {showCleanBalanceDrawer && (
+          <div className="bg-slate-900 border border-purple-500/30 rounded-2xl p-2.5 flex flex-wrap items-center gap-2 shadow-lg">
+            <button
+              type="button"
+              onClick={() => {
+                executeSecureAction("Visualizar Relatórios e BI", () => {
+                  setOpMode("relatorios");
+                  setShowCleanBalanceDrawer(false);
+                  if (onSubTabChange) onSubTabChange(null);
+                }, "view_reports");
+              }}
+              className="min-h-[44px] px-3 py-2 bg-purple-600 hover:bg-purple-500 text-white text-xs font-black uppercase rounded-xl flex items-center gap-1.5 cursor-pointer"
+            >
+              <BarChart className="w-4 h-4" />
+              <span>Abrir Relatórios &amp; BI</span>
+            </button>
+            <button
+              type="button"
+              onClick={handlePrintBalanceThermal}
+              className="min-h-[44px] px-3 py-2 bg-slate-950 hover:bg-slate-800 border border-emerald-500/30 text-emerald-300 text-xs font-bold uppercase rounded-xl flex items-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="w-4 h-4" />
+              <span>Imprimir Balanço</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleShareBalanceFunPrint}
+              disabled={isGeneratingBalanceImg}
+              className="min-h-[44px] px-3 py-2 bg-pink-500 hover:bg-pink-400 text-white text-xs font-black uppercase rounded-xl cursor-pointer disabled:opacity-50"
+            >
+              🐱 Fun Print
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenBalanceGalleryImage}
+              disabled={isGeneratingBalanceImg}
+              className="min-h-[44px] px-3 py-2 bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-black uppercase rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <ImageIcon className="w-4 h-4" />
+              <span>Galeria .JPG</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOpMode("impressoras");
+                setShowCleanBalanceDrawer(false);
+                if (onSubTabChange) onSubTabChange("impressoras");
+              }}
+              className="min-h-[44px] px-3 py-2 bg-slate-950 hover:bg-slate-800 border border-white/15 text-slate-200 text-xs font-bold uppercase rounded-xl flex items-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="w-4 h-4 text-emerald-400" />
+              <span>Impressoras</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowCleanBalanceDrawer(false);
+                if (isCashRegisterOpen) {
+                  setPhysicalCashInput(stats.currentDrawerCash.toFixed(2).replace(".", ","));
+                  setNextDayFloatInput(initialCash.toFixed(2).replace(".", ","));
+                  setIsClosingCashierModalOpen(true);
+                } else {
+                  setIsOpeningCashierModalOpen(true);
+                }
+              }}
+              className="min-h-[44px] px-3 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black uppercase rounded-xl flex items-center gap-1.5 cursor-pointer"
+            >
+              <Lock className="w-4 h-4" />
+              <span>{isCashRegisterOpen ? "Fechar Caixa" : "Abrir Caixa"}</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 1. TOP TITLE BLOCK (Oculto no Modo Clean para começar direto em Vendas/Ferro Velho sem rolar a tela) */}
+      {!pdvCleanMode && (
       <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-white/5 pb-5 mb-5">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -13492,12 +13672,13 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
           </div>
         )}
       </div>
+      )}
 
       {/* Palavra de Inspiração, Fé e O Poder da Mente no Frente de Caixa */}
-      <InspirationalQuotesBar />
+      {!pdvCleanMode && <InspirationalQuotesBar />}
 
       {/* NEW: CAIXA EXPLICATIVO / AJUDA RÁPIDA DE COMO FUNCIONA O PDV */}
-      {showPdvInstructions && !onlyCheckout && (opMode === "venda" || opMode === "manual") && (
+      {!pdvCleanMode && showPdvInstructions && !onlyCheckout && (opMode === "venda" || opMode === "manual") && (
         <div className="bg-gradient-to-r from-emerald-950/60 to-slate-900 border-2 border-emerald-500/40 rounded-3xl p-5 sm:p-6 mb-5 text-left space-y-4 animate-in fade-in duration-250 relative">
           <button
             type="button"
@@ -13565,7 +13746,7 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
       )}
 
       {/* Button to show instructions again if closed */}
-      {!showPdvInstructions && !onlyCheckout && (opMode === "venda" || opMode === "manual") && (
+      {!pdvCleanMode && !showPdvInstructions && !onlyCheckout && (opMode === "venda" || opMode === "manual") && (
         <div className="flex flex-wrap items-center justify-end gap-2 mb-4 animate-in fade-in">
           <button
             type="button"
@@ -21090,6 +21271,7 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
       )}
 
       {/* 3.4 ACTIVE BUSINESS SEGMENT & LOCK INDICATOR */}
+      {!pdvCleanMode && (
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5 bg-slate-900/90 border border-white/10 rounded-2xl px-4 py-2.5 max-w-4xl mx-auto w-full shadow-lg text-left">
         <div className="flex items-center gap-2 flex-wrap">
           <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
@@ -21131,6 +21313,7 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
           </button>
         </div>
       </div>
+      )}
 
       {/* ISOLAMENTO DE DADOS E EMPRESAS: AVISO SE HOUVER PRODUTOS DE OUTRO NICHO/EMPRESA */}
       {foreignProductsList.length > 0 && (
@@ -21160,7 +21343,7 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
       )}
 
       {/* 3.5 OPERATIONAL MODE SWITCHER */}
-      {!onlyCheckout && (
+      {!pdvCleanMode && (
         <div className="mb-5 bg-slate-900 border border-white/10 rounded-2xl p-1.5 flex flex-wrap gap-1.5 max-w-5xl mx-auto w-full shadow-xl">
           <button
             type="button"
@@ -21412,7 +21595,7 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
       )}
 
       {/* 3.6 KEYBOARD SHORTCUTS FOR LAPTOP/DESKTOPS */}
-      {(opMode === "venda" || opMode === "manual") && (
+      {!pdvCleanMode && (opMode === "venda" || opMode === "manual") && (
         <div className="mb-5 bg-slate-900/40 border border-white/5 rounded-2xl p-3 max-w-4xl mx-auto w-full flex flex-col lg:flex-row items-center justify-between gap-3 text-[10px]">
           <div className="flex items-center gap-2 text-left w-full lg:w-auto">
             <span className="p-1.5 bg-purple-500/10 text-purple-400 rounded-lg shrink-0 text-xs">⌨️</span>
@@ -21828,7 +22011,8 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
             />
           </div>
         ) : opMode === "ferro_velho" ? (
-          <div className="lg:col-span-12 w-full text-left space-y-4">
+          <div className="lg:col-span-12 w-full text-left space-y-3">
+            {!pdvCleanMode && (
             <div className="bg-gradient-to-r from-emerald-950/90 via-slate-900 to-cyan-950/90 border border-emerald-500/35 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xl">
               <div className="flex items-center gap-3">
                 <div className="w-11 h-11 rounded-2xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-300 shrink-0">
@@ -21893,7 +22077,7 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                 <button
                   type="button"
                   onClick={() => {
-                    setOpMode("venda");
+                    setOpMode("venda_rapida");
                     if (onSubTabChange) onSubTabChange(null);
                   }}
                   className="min-h-[44px] px-4 py-2 bg-slate-950 hover:bg-slate-800 active:scale-95 text-slate-200 font-black text-xs uppercase rounded-xl border border-white/15 transition-all flex items-center justify-center gap-2 cursor-pointer touch-manipulation select-none shrink-0"
@@ -21903,6 +22087,7 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                 </button>
               </div>
             </div>
+            )}
             <GlassBarcodeScannerCart
               db={db}
               userId={userId}

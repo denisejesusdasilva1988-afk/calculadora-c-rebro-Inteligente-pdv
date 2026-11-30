@@ -196,6 +196,8 @@ export interface OtherScrapMaterial {
   categoryGroup?: ScrapCategoryGroup;
   unitType?: ScrapUnitType;
   stockKg: number;
+  boughtStockKg?: number;
+  ownStockKg?: number;
   stockUnits?: number;
   trackUnits?: boolean;
   buyPricePerKg: number; // 0 = Sem preço de compra definido ainda
@@ -222,6 +224,13 @@ export interface ScrapSaleRecord {
   paymentMethod: "dinheiro" | "pix" | "cartao_debito" | "cartao_credito";
   originType?: "misto" | "compra" | "coleta_propria";
   batchId?: string;
+  grossWeightKg?: number;
+  bagTareKg?: number;
+  bagsCount?: number;
+  boughtWeightKg?: number;
+  ownWeightKg?: number;
+  ownRevenueAmount?: number;
+  isYardDispatch?: boolean;
   syncedPdvEventId?: string;
   isCancelled?: boolean;
   cancelledAt?: string;
@@ -308,6 +317,7 @@ export interface CompletedPurchaseTicket {
     totalWeightKg: number;
     unitLabel?: ScrapUnitType;
     costPaid: number;
+    sellPricePerKg?: number;
     materialId?: string;
     addedToStock?: boolean;
     stockUnitsAdded?: number;
@@ -1023,7 +1033,11 @@ function resolveCleanPaymentMethodTag(
   cashAmt?: number,
   pixAmt?: number
 ): string {
-  if (((cashAmt || 0) > 0 && (pixAmt || 0) > 0) || paymentMethod === "dinheiro_e_pix") {
+  if (
+    ((cashAmt || 0) > 0 && (pixAmt || 0) > 0) ||
+    paymentMethod === "dinheiro_e_pix" ||
+    (/dinheiro/i.test(String(rawMethodLabel || "")) && /\bpix\b/i.test(String(rawMethodLabel || "")))
+  ) {
     return "DINHEIRO + PIX";
   }
   const cleanRaw = String(rawMethodLabel || "")
@@ -1648,6 +1662,7 @@ export function GlassBarcodeScannerCart({
       weightKg: number;
       units: number;
       pricePerKg: number;
+      sellPricePerKg?: number;
       addToStock: boolean;
     }[]
   >(() => (Array.isArray(initialScrapDraft.scrapBasket) ? initialScrapDraft.scrapBasket : []));
@@ -2030,6 +2045,7 @@ export function GlassBarcodeScannerCart({
   useEffect(() => {
     savePersistedString("pdv_dw_yard_active_tab_v1", activeTab);
   }, [activeTab]);
+  const [showYardDetailsHeader, setShowYardDetailsHeader] = useState(false);
 
   // Só aplica prop externa quando ela REALMENTE mudar após a montagem inicial (evita sobrescrever a aba fixada)
   const prevInitialActiveTabRef = useRef(initialActiveTab);
@@ -3512,16 +3528,22 @@ export function GlassBarcodeScannerCart({
     weightKg,
     units,
     pricePerKg,
+    sellPricePerKg,
     addToStock
   }: {
     material: OtherScrapMaterial;
     weightKg: number;
     units?: number;
     pricePerKg: number;
+    sellPricePerKg?: number;
     addToStock: boolean;
   }) => {
     const cleanW = roundWeightKg(weightKg);
     const cleanP = Math.max(0, Number.isFinite(pricePerKg) ? pricePerKg : 0);
+    const cleanSellP =
+      typeof sellPricePerKg === "number" && Number.isFinite(sellPricePerKg) && sellPricePerKg > 0
+        ? roundCurrencyBrl(sellPricePerKg)
+        : Math.max(0, Number(material.sellPricePerKg) || 0);
     const cleanU = Math.max(0, Math.round(units || 0));
     const unitLabel = resolveScrapMaterialUnit(material);
     if (cleanW <= 0 && cleanU <= 0) {
@@ -3548,6 +3570,7 @@ export function GlassBarcodeScannerCart({
         weightKg: cleanW,
         units: cleanU,
         pricePerKg: cleanP,
+        sellPricePerKg: cleanSellP > 0 ? cleanSellP : undefined,
         addToStock
       }
     ]);
@@ -3663,6 +3686,8 @@ export function GlassBarcodeScannerCart({
     discountReason = "",
     partialPaidNow = 0,
     partialNowMethod = "dinheiro",
+    splitCashAmount = 0,
+    splitPixAmount = 0,
     partialRemainingPref = "pix_ou_dinheiro",
     partialDueDate = ""
   }: {
@@ -3671,18 +3696,21 @@ export function GlassBarcodeScannerCart({
       weightKg: number;
       units: number;
       pricePerKg: number;
+      sellPricePerKg?: number;
       addWeightToStock: boolean;
     }[];
     collabChoiceId: string;
     collabMode?: "cadastrado" | "sem_nome" | "nome_avulso";
     customName?: string;
-    mode: "pago_dinheiro" | "pago_pix" | "parcial" | "caderninho" | "so_estoque";
+    mode: "pago_dinheiro" | "pago_pix" | "pago_pix_dinheiro" | "parcial" | "caderninho" | "so_estoque";
     bonusAmount?: number;
     bonusReason?: string;
     discountAmount?: number;
     discountReason?: string;
     partialPaidNow?: number;
     partialNowMethod?: "dinheiro" | "pix";
+    splitCashAmount?: number;
+    splitPixAmount?: number;
     partialRemainingPref?: "pix_ou_dinheiro" | "pix" | "dinheiro" | "bolsa_familia" | "caminhao_victor";
     partialDueDate?: string;
   }) => {
@@ -3744,28 +3772,48 @@ export function GlassBarcodeScannerCart({
 
     markLocalYardMutation();
 
-    // 1. Atualiza estoque & preços dos materiais lançados
+    const isFounder = resolved.isFounder;
+
+    // 1. Atualiza estoque & preços (compra + revenda) dos materiais lançados
     setOtherScrapMaterials((prev) =>
       prev.map((m) => {
         const matchingEntries = validEntries.filter((e) => e.material.id === m.id);
         if (matchingEntries.length === 0) return m;
         const addKg = matchingEntries.reduce((s, e) => s + (e.addWeightToStock ? Math.max(0, e.weightKg) : 0), 0);
         const addUn = matchingEntries.reduce((s, e) => s + (e.addWeightToStock ? Math.max(0, Math.round(e.units)) : 0), 0);
-        const lastPrice = matchingEntries[matchingEntries.length - 1].pricePerKg;
+        const lastEntry = matchingEntries[matchingEntries.length - 1];
+        const lastPrice = lastEntry.pricePerKg;
+        const lastSellPrice =
+          typeof lastEntry.sellPricePerKg === "number" && lastEntry.sellPricePerKg > 0
+            ? roundCurrencyBrl(lastEntry.sellPricePerKg)
+            : Number(m.sellPricePerKg) || 0;
+        const baseOwnKg = typeof m.ownStockKg === "number" ? m.ownStockKg : 0;
+        const baseBoughtKg =
+          typeof m.boughtStockKg === "number" ? m.boughtStockKg : Math.max(0, roundWeightKg(m.stockKg - baseOwnKg));
         return {
           ...m,
           buyPricePerKg: Math.max(0, Number.isFinite(lastPrice) ? lastPrice : m.buyPricePerKg),
+          sellPricePerKg: Math.max(0, lastSellPrice),
           stockKg: Number((m.stockKg + addKg).toFixed(3)),
+          boughtStockKg: isFounder ? baseBoughtKg : Number((baseBoughtKg + addKg).toFixed(3)),
+          ownStockKg: isFounder ? Number((baseOwnKg + addKg).toFixed(3)) : baseOwnKg,
           stockUnits: (m.stockUnits || 0) + addUn
         };
       })
     );
-
-    const isFounder = resolved.isFounder;
+    const isSplitCashPixMode = mode === "pago_pix_dinheiro";
+    const clampedSplitCash = isSplitCashPixMode
+      ? Math.min(netTotalAmount, Math.max(0, roundCurrencyBrl(splitCashAmount || 0)))
+      : 0;
+    const clampedSplitPix = isSplitCashPixMode
+      ? Math.min(roundCurrencyBrl(netTotalAmount - clampedSplitCash), Math.max(0, roundCurrencyBrl(splitPixAmount || 0)))
+      : 0;
     const effectivePaidNowAmt = isFounder
       ? 0
       : mode === "pago_dinheiro" || mode === "pago_pix"
       ? netTotalAmount
+      : isSplitCashPixMode
+      ? roundCurrencyBrl(clampedSplitCash + clampedSplitPix)
       : isPartialMode
       ? clampedPartialPaid
       : 0;
@@ -3774,6 +3822,12 @@ export function GlassBarcodeScannerCart({
     const paidNowMethodLabel =
       effectivePaidNowAmt <= 0
         ? undefined
+        : isSplitCashPixMode
+        ? clampedSplitCash > 0 && clampedSplitPix > 0
+          ? `Dinheiro R$ ${clampedSplitCash.toFixed(2).replace(".", ",")} + Pix R$ ${clampedSplitPix.toFixed(2).replace(".", ",")}`
+          : clampedSplitPix > 0
+          ? "Pix"
+          : "Dinheiro"
         : mode === "pago_pix" || (isPartialMode && partialNowMethod === "pix")
         ? "Pix"
         : "Dinheiro";
@@ -3837,6 +3891,39 @@ export function GlassBarcodeScannerCart({
       const ticketId = `ticket_scrap_${Date.now()}`;
       const pdvEventId = effectivePaidNowAmt > 0 ? `pdv_fv_scrap_${ticketId}` : undefined;
 
+      const resolvedItemsWithResale = validEntries.map((e) => {
+        const itemCost = computeScrapLineTotal(e.weightKg, e.pricePerKg);
+        const itemUnit = resolveScrapMaterialUnit(e.material);
+        const matchedCatalogMat = otherScrapMaterials.find((m) => m.id === e.material.id);
+        const itemSellP =
+          typeof e.sellPricePerKg === "number" && e.sellPricePerKg > 0
+            ? roundCurrencyBrl(e.sellPricePerKg)
+            : Math.max(0, Number(matchedCatalogMat?.sellPricePerKg ?? e.material.sellPricePerKg) || 0);
+        return {
+          name: `${e.material.emoji} ${e.material.name} (R$ ${e.pricePerKg.toFixed(2).replace(".", ",")}/${itemUnit})`,
+          volumeMl: 0,
+          barcode: "BALANCA",
+          quantity: e.units > 0 ? e.units : 1,
+          unitWeightGrams: Math.round(e.weightKg * 1000),
+          totalWeightKg: Number(e.weightKg.toFixed(3)),
+          unitLabel: itemUnit,
+          costPaid: itemCost,
+          sellPricePerKg: itemSellP > 0 ? itemSellP : undefined,
+          materialId: e.material.id,
+          addedToStock: e.addWeightToStock,
+          stockUnitsAdded: e.addWeightToStock ? Math.max(0, Math.round(e.units)) : 0,
+          projectedResaleLine: itemSellP > 0 ? computeScrapLineTotal(e.weightKg, itemSellP) : 0
+        };
+      });
+
+      const ticketExpectedResale = roundCurrencyBrl(
+        resolvedItemsWithResale.reduce((s, it) => s + it.projectedResaleLine, 0)
+      );
+      const ticketNetProfit =
+        ticketExpectedResale > 0
+          ? roundCurrencyBrl(ticketExpectedResale - (isFounder ? 0 : netTotalAmount))
+          : 0;
+
       const ticket: CompletedPurchaseTicket = {
         id: ticketId,
         timestamp: new Date().toLocaleString("pt-BR"),
@@ -3845,23 +3932,7 @@ export function GlassBarcodeScannerCart({
         isFounder,
         isScrapPurchase: true,
         syncedPdvEventId: pdvEventId,
-        items: validEntries.map((e) => {
-          const itemCost = computeScrapLineTotal(e.weightKg, e.pricePerKg);
-          const itemUnit = resolveScrapMaterialUnit(e.material);
-          return {
-            name: `${e.material.emoji} ${e.material.name} (R$ ${e.pricePerKg.toFixed(2).replace(".", ",")}/${itemUnit})`,
-            volumeMl: 0,
-            barcode: "BALANCA",
-            quantity: e.units > 0 ? e.units : 1,
-            unitWeightGrams: Math.round(e.weightKg * 1000),
-            totalWeightKg: Number(e.weightKg.toFixed(3)),
-            unitLabel: itemUnit,
-            costPaid: itemCost,
-            materialId: e.material.id,
-            addedToStock: e.addWeightToStock,
-            stockUnitsAdded: e.addWeightToStock ? Math.max(0, Math.round(e.units)) : 0
-          };
-        }),
+        items: resolvedItemsWithResale.map(({ projectedResaleLine: _omit, ...rest }) => rest),
         totalBottles: totalUnits,
         totalWeightKg,
         totalLiters: totalLiters > 0 ? totalLiters : undefined,
@@ -3875,8 +3946,8 @@ export function GlassBarcodeScannerCart({
         paidNowMethodLabel,
         remainingToPay: isFounder ? 0 : effectiveRemainingAmt,
         remainingMethodLabel: cleanRemainingMethodLabel,
-        expectedPlantRevenue: 0,
-        netProfit: 0,
+        expectedPlantRevenue: ticketExpectedResale,
+        netProfit: ticketNetProfit,
         paymentStatus,
         agreedPaymentDateSnapshot:
           paymentStatus === "pendente_caderninho"
@@ -3896,15 +3967,36 @@ export function GlassBarcodeScannerCart({
           effectiveRemainingAmt > 0
             ? ` [Entrada R$ ${effectivePaidNowAmt.toFixed(2).replace(".", ",")} / Resta R$ ${effectiveRemainingAmt.toFixed(2).replace(".", ",")}]`
             : "";
-        onSyncFinancialEventToPDV({
-          id: pdvEventId,
-          type: "saida",
-          amount: effectivePaidNowAmt,
-          description: `COMPRA RECICLAGEM: ${resolved.displayName.toUpperCase()} — ${itemsSummary}${partialTag}`,
-          paymentMethod: paidNowMethodLabel === "Pix" ? "pix" : "dinheiro",
-          category: "despesa",
-          clientName: resolved.displayName
-        });
+        if (isSplitCashPixMode && clampedSplitCash > 0 && clampedSplitPix > 0) {
+          onSyncFinancialEventToPDV({
+            id: `${pdvEventId}__dinheiro`,
+            type: "saida",
+            amount: clampedSplitCash,
+            description: `COMPRA RECICLAGEM (DINHEIRO): ${resolved.displayName.toUpperCase()} — ${itemsSummary}`,
+            paymentMethod: "dinheiro",
+            category: "despesa",
+            clientName: resolved.displayName
+          });
+          onSyncFinancialEventToPDV({
+            id: `${pdvEventId}__pix`,
+            type: "saida",
+            amount: clampedSplitPix,
+            description: `COMPRA RECICLAGEM (PIX): ${resolved.displayName.toUpperCase()} — ${itemsSummary}`,
+            paymentMethod: "pix",
+            category: "despesa",
+            clientName: resolved.displayName
+          });
+        } else {
+          onSyncFinancialEventToPDV({
+            id: pdvEventId,
+            type: "saida",
+            amount: effectivePaidNowAmt,
+            description: `COMPRA RECICLAGEM: ${resolved.displayName.toUpperCase()} — ${itemsSummary}${partialTag}`,
+            paymentMethod: paidNowMethodLabel === "Pix" ? "pix" : "dinheiro",
+            category: "despesa",
+            clientName: resolved.displayName
+          });
+        }
       }
     }
 
@@ -4180,38 +4272,50 @@ export function GlassBarcodeScannerCart({
     lines: CarrocinhaConfirmedLine[];
     buyerName: string;
     paymentMethod: "dinheiro" | "pix" | "cartao_debito" | "cartao_credito";
-    originType: "compra" | "coleta_propria";
+    originType: "misto" | "compra" | "coleta_propria";
     clearEntireYard?: boolean;
   }) => {
     if (!lines || lines.length === 0) return;
     const nowTs = new Date().toLocaleString("pt-BR");
     const batchId = `carrocinha_${Date.now()}`;
-    const isOwn100 = originType === "coleta_propria";
 
     markLocalYardMutation();
 
-    // 1. Deduzir todos os materiais vendidos do estoque atual (ou zerar todo o pátio se marcado)
+    // 1. Deduzir todos os materiais despachados do estoque atual (separando comprado vs coleta própria, ou zerando o pátio)
     const lineByMatId = new Map(lines.map((l) => [l.material.id, l]));
     setOtherScrapMaterials((prev) =>
       prev.map((m) => {
+        const soldLine = lineByMatId.get(m.id);
+        const nextSellP =
+          soldLine && soldLine.sellPricePerKg > 0 ? roundCurrencyBrl(soldLine.sellPricePerKg) : m.sellPricePerKg;
         if (clearEntireYard) {
           return {
             ...m,
+            sellPricePerKg: nextSellP,
             stockKg: 0,
+            boughtStockKg: 0,
+            ownStockKg: 0,
             stockUnits: 0
           };
         }
-        const soldLine = lineByMatId.get(m.id);
         if (!soldLine) return m;
+        const baseOwn = typeof m.ownStockKg === "number" ? m.ownStockKg : 0;
+        const baseBought =
+          typeof m.boughtStockKg === "number" ? m.boughtStockKg : Math.max(0, roundWeightKg(m.stockKg - baseOwn));
+        const nextBought = Math.max(0, Number((baseBought - soldLine.boughtWeightKg).toFixed(3)));
+        const nextOwn = Math.max(0, Number((baseOwn - soldLine.ownWeightKg).toFixed(3)));
         return {
           ...m,
+          sellPricePerKg: nextSellP,
           stockKg: Math.max(0, Number((m.stockKg - soldLine.weightKg).toFixed(3))),
+          boughtStockKg: nextBought,
+          ownStockKg: nextOwn,
           stockUnits: Math.max(0, (m.stockUnits || 0) - soldLine.units)
         };
       })
     );
 
-    // 2. Gerar registros de venda para os relatórios diários e acumulados
+    // 2. Gerar registros de despacho do pátio (NÃO gera nova compra — apenas entrada de revenda e lucro real!)
     let totalBatchKg = 0;
     let totalBatchLiters = 0;
     let totalBatchRevenue = 0;
@@ -4219,14 +4323,19 @@ export function GlassBarcodeScannerCart({
 
     const newSaleRecords: ScrapSaleRecord[] = lines.map((ln, idx) => {
       const lineUnit = resolveScrapMaterialUnit(ln.material);
-      const buyPerKg = isOwn100 ? 0 : Math.max(0, Number(ln.material.buyPricePerKg) || 0);
-      const estCost = isOwn100 ? 0 : roundCurrencyBrl(ln.weightKg * buyPerKg);
+      const buyPerKg = Math.max(0, Number(ln.material.buyPricePerKg) || 0);
+      const boughtKgPart = Math.max(0, roundWeightKg(ln.boughtWeightKg));
+      const ownKgPart = Math.max(0, roundWeightKg(ln.ownWeightKg));
+      const estCost = roundCurrencyBrl(boughtKgPart * buyPerKg);
       const rev = roundCurrencyBrl(ln.revenueReceived);
-      const profit = isOwn100 ? rev : Number((rev - estCost).toFixed(2));
       const sellPerKgActual =
-        ln.weightKg > 0 && rev > 0
+        ln.sellPricePerKg > 0
+          ? Number(ln.sellPricePerKg.toFixed(2))
+          : ln.weightKg > 0 && rev > 0
           ? Number((rev / ln.weightKg).toFixed(2))
           : Number(ln.material.sellPricePerKg || 0);
+      const ownRevAmount = roundCurrencyBrl(ownKgPart * sellPerKgActual);
+      const profit = Number((rev - estCost).toFixed(2));
       const saleId = `scrap_sale_${Date.now()}_${idx}`;
       const pdvSaleEventId = rev > 0 ? `pdv_fv_sale_${saleId}` : undefined;
       const lineQtyStr = formatQuantityDetailed(ln.weightKg, lineUnit);
@@ -4244,7 +4353,7 @@ export function GlassBarcodeScannerCart({
           id: pdvSaleEventId,
           type: "entrada",
           amount: rev,
-          description: `CARROCINHA / BAIXA DO DIA: ${ln.material.name.toUpperCase()} (${lineQtyStr})`,
+          description: `DESPACHO PÁTIO (BAGS): ${ln.material.name.toUpperCase()} (${lineQtyStr})`,
           paymentMethod,
           category: "venda",
           clientName: batchBuyer,
@@ -4268,15 +4377,22 @@ export function GlassBarcodeScannerCart({
         unitType: lineUnit,
         weightKg: roundWeightKg(ln.weightKg),
         units: ln.units,
-        buyPricePerKgAtSale: buyPerKg,
+        buyPricePerKgAtSale: boughtKgPart > 0 ? buyPerKg : 0,
         estimatedBuyCost: estCost,
         sellPricePerKgActual: sellPerKgActual,
         revenueReceived: rev,
         profitAmount: profit,
         buyerName: batchBuyer,
         paymentMethod,
-        originType,
+        originType: ln.lineOriginMode || originType,
         batchId,
+        grossWeightKg: roundWeightKg(ln.grossWeightKg),
+        bagTareKg: roundWeightKg(ln.bagTareKg),
+        bagsCount: ln.bagsCount,
+        boughtWeightKg: boughtKgPart,
+        ownWeightKg: ownKgPart,
+        ownRevenueAmount: ownRevAmount,
+        isYardDispatch: true,
         syncedPdvEventId: pdvSaleEventId
       };
     });
@@ -5776,7 +5892,13 @@ export function GlassBarcodeScannerCart({
     setCashCycleOpeningFloat(0);
     const freshCycleIso = new Date().toISOString();
     setCashCycleStartedAtIso(freshCycleIso);
-    const zeroedOtherScrap = otherScrapMaterials.map((m) => ({ ...m, stockKg: 0, stockUnits: 0 }));
+    const zeroedOtherScrap = otherScrapMaterials.map((m) => ({
+      ...m,
+      stockKg: 0,
+      boughtStockKg: 0,
+      ownStockKg: 0,
+      stockUnits: 0
+    }));
     setOtherScrapMaterials(zeroedOtherScrap);
 
     setConfirmWipeAllPhysicalStock(false);
@@ -7360,6 +7482,16 @@ export function GlassBarcodeScannerCart({
           ? {
               ...m,
               stockKg: Number((m.stockKg + Math.max(0, sale.weightKg || 0)).toFixed(3)),
+              boughtStockKg: Number(
+                ((typeof m.boughtStockKg === "number" ? m.boughtStockKg : m.stockKg) +
+                  Math.max(0, typeof sale.boughtWeightKg === "number" ? sale.boughtWeightKg : sale.originType === "coleta_propria" ? 0 : sale.weightKg || 0)
+                ).toFixed(3)
+              ),
+              ownStockKg: Number(
+                ((typeof m.ownStockKg === "number" ? m.ownStockKg : 0) +
+                  Math.max(0, typeof sale.ownWeightKg === "number" ? sale.ownWeightKg : sale.originType === "coleta_propria" ? sale.weightKg || 0 : 0)
+                ).toFixed(3)
+              ),
               stockUnits: (m.stockUnits || 0) + Math.max(0, sale.units || 0)
             }
           : m
@@ -7399,6 +7531,22 @@ export function GlassBarcodeScannerCart({
           ? {
               ...m,
               stockKg: Math.max(0, Number((m.stockKg - Math.max(0, sale.weightKg || 0)).toFixed(3))),
+              boughtStockKg: Math.max(
+                0,
+                Number(
+                  ((typeof m.boughtStockKg === "number" ? m.boughtStockKg : m.stockKg) -
+                    Math.max(0, typeof sale.boughtWeightKg === "number" ? sale.boughtWeightKg : sale.originType === "coleta_propria" ? 0 : sale.weightKg || 0)
+                  ).toFixed(3)
+                )
+              ),
+              ownStockKg: Math.max(
+                0,
+                Number(
+                  ((typeof m.ownStockKg === "number" ? m.ownStockKg : 0) -
+                    Math.max(0, typeof sale.ownWeightKg === "number" ? sale.ownWeightKg : sale.originType === "coleta_propria" ? sale.weightKg || 0 : 0)
+                  ).toFixed(3)
+                )
+              ),
               stockUnits: Math.max(0, (m.stockUnits || 0) - Math.max(0, sale.units || 0))
             }
           : m
@@ -7986,54 +8134,82 @@ export function GlassBarcodeScannerCart({
   };
 
   return (
-    <div className={`space-y-5 text-left font-sans ${cart.length > 0 ? "pb-28" : ""}`}>
-      {/* CABEÇALHO COMPACTO NA ABA COMPRA RÁPIDA (SEM TEXTÃO) OU CABEÇALHO COMPLETO NAS DEMAIS ABAS */}
-      {activeTab === "compra_rapida" ? (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+    <div className={`space-y-4 text-left font-sans overflow-x-hidden max-w-full ${cart.length > 0 ? "pb-28" : ""}`}>
+      {/* CABEÇALHO COMPACTO NAS ABAS OPERACIONAIS (COMPRA RÁPIDA, BALANÇA, VIDROS) OU COMPLETO QUANDO EXPANDIDO / RELATÓRIOS */}
+      {activeTab === "compra_rapida" || ((activeTab === "estoque" || activeTab === "carrinho") && !showYardDetailsHeader) ? (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
           <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-bold text-white truncate">
-              ♻️ Ferro Velho · Compra Rápida (Portão)
+            <h2 className="text-sm sm:text-base font-bold text-white truncate">
+              {activeTab === "carrinho"
+                ? "🍾 Pátio de Vidros · Bipar & Comprar"
+                : activeTab === "estoque"
+                ? "⚖️ Balança Digital & Pátio Ferro Velho"
+                : "♻️ Ferro Velho · Compra Rápida (Portão)"}
             </h2>
-            <p className="text-xs text-slate-400">
-              Pátio: {formatWeightKgDetailed(recyclingProfitAccounting.totals.stockKg)} kg · Investido: R${" "}
-              {recyclingProfitAccounting.totals.stockInvestedAmount.toFixed(2).replace(".", ",")} · Revenda Est.: R${" "}
-              {recyclingProfitAccounting.totals.stockResaleValue.toFixed(2).replace(".", ",")}
+            <p className="text-[11px] sm:text-xs text-slate-400 font-mono tabular-nums truncate">
+              {activeTab === "carrinho"
+                ? `Vidros: ${yardTotals.totalUnits} un (${formatWeightKgDetailed(yardTotals.totalWeightKg)} kg)`
+                : `Pátio: ${formatWeightKgDetailed(recyclingProfitAccounting.totals.stockKg)} kg · Investido: R$ ${recyclingProfitAccounting.totals.stockInvestedAmount.toFixed(2).replace(".", ",")} · Revenda Est.: R$ ${recyclingProfitAccounting.totals.stockResaleValue.toFixed(2).replace(".", ",")}`}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setActiveSector("vidros");
-                setYardControlFilter("vidro");
-                setActiveTab("carrinho");
-              }}
-              className="min-h-[44px] px-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-emerald-300 cursor-pointer whitespace-nowrap"
-            >
-              🍾 Ir p/ Vidros
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveSector("reciclagem");
-                setYardControlFilter("outros");
-                setActiveTab("estoque");
-              }}
-              className="min-h-[44px] px-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer whitespace-nowrap"
-            >
-              ⚖️ Painel Completo
-            </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {activeTab !== "carrinho" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSector("vidros");
+                  setYardControlFilter("vidro");
+                  setActiveTab("carrinho");
+                }}
+                className="min-h-[40px] px-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-emerald-300 cursor-pointer whitespace-nowrap"
+              >
+                🍾 Vidros
+              </button>
+            )}
+            {activeTab !== "estoque" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSector("reciclagem");
+                  setYardControlFilter("outros");
+                  setActiveTab("estoque");
+                }}
+                className="min-h-[40px] px-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer whitespace-nowrap"
+              >
+                ⚖️ Balança Completa
+              </button>
+            )}
+            {(activeTab === "estoque" || activeTab === "carrinho") && (
+              <button
+                type="button"
+                onClick={() => setShowYardDetailsHeader(true)}
+                className="min-h-[40px] px-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-purple-500/30 text-xs font-semibold text-purple-300 cursor-pointer whitespace-nowrap"
+              >
+                📊 Resumo &amp; Metas
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleOpenRefNotesPhotosModal()}
-              className="min-h-[44px] px-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-amber-300 cursor-pointer whitespace-nowrap"
+              className="min-h-[40px] px-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-amber-300 cursor-pointer whitespace-nowrap"
             >
-              📝 Notas &amp; Fotos
+              📝 Notas
             </button>
           </div>
         </div>
       ) : (
       <div className="bg-gradient-to-r from-emerald-950 via-slate-900 to-teal-950 border-2 border-emerald-500/40 rounded-3xl p-5 sm:p-6 shadow-2xl relative overflow-hidden">
+        {(activeTab === "estoque" || activeTab === "carrinho") && showYardDetailsHeader && (
+          <div className="mb-3 flex justify-end">
+            <button
+              type="button"
+              onClick={() => setShowYardDetailsHeader(false)}
+              className="min-h-[36px] px-3 py-1 bg-slate-900 hover:bg-slate-800 border border-white/15 rounded-xl text-[11px] font-bold text-slate-200 cursor-pointer"
+            >
+              ✕ Recolher Resumo
+            </button>
+          </div>
+        )}
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
           <div className="space-y-2">
             <div className="flex items-center gap-2 flex-wrap">
@@ -8733,6 +8909,24 @@ export function GlassBarcodeScannerCart({
             setActiveSector("reciclagem");
             setYardControlFilter("outros");
             setActiveTab("estoque");
+          }}
+          onOpenAddCollaborator={() => setShowAddCollabModal(true)}
+          onOpenCaderninho={() => setActiveTab("caderninho")}
+          onOpenReports={() => setActiveTab("relatorios")}
+          onOpenDispatchModal={() => setShowCarrocinhaSaleModal(true)}
+          onUpdateMaterialPrices={(materialId, buyPricePerKg, sellPricePerKg) => {
+            markLocalYardMutation();
+            setOtherScrapMaterials((prev) =>
+              prev.map((m) =>
+                m.id === materialId
+                  ? {
+                      ...m,
+                      buyPricePerKg: buyPricePerKg >= 0 ? buyPricePerKg : m.buyPricePerKg,
+                      sellPricePerKg: sellPricePerKg >= 0 ? sellPricePerKg : m.sellPricePerKg
+                    }
+                  : m
+              )
+            );
           }}
           showNotification={showNotification}
         />
@@ -10634,8 +10828,8 @@ export function GlassBarcodeScannerCart({
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-black text-slate-400">R$</span>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-black text-slate-400 shrink-0">R$</span>
                         <input
                           type="text"
                           inputMode="decimal"
@@ -10676,7 +10870,7 @@ export function GlassBarcodeScannerCart({
                             }
                           }}
                           placeholder={isScrapFounderActive ? "Ex: 3,50 (100%)" : "Ex: 3,00"}
-                          className={`flex-1 min-h-[44px] bg-slate-950 border rounded-xl px-3 text-center font-mono font-black text-base outline-none ${
+                          className={`flex-1 min-w-0 w-full min-h-[44px] bg-slate-950 border rounded-xl px-3 text-center font-mono font-black text-base outline-none ${
                             isScrapFounderActive
                               ? "border-amber-400/50 text-amber-200 focus:border-amber-300"
                               : "border-emerald-500/40 text-emerald-300 focus:border-emerald-400"
@@ -10731,8 +10925,8 @@ export function GlassBarcodeScannerCart({
                           );
                         })()}
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-black text-slate-400">R$</span>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-black text-slate-400 shrink-0">R$</span>
                         <input
                           type="text"
                           inputMode="decimal"
@@ -10750,7 +10944,7 @@ export function GlassBarcodeScannerCart({
                             }
                           }}
                           placeholder="Ex: 4,50 (opcional)"
-                          className="flex-1 min-h-[44px] bg-slate-950 border border-cyan-500/40 rounded-xl px-3 text-center text-cyan-200 font-mono font-black text-base outline-none focus:border-cyan-400"
+                          className="flex-1 min-w-0 w-full min-h-[44px] bg-slate-950 border border-cyan-500/40 rounded-xl px-3 text-center text-cyan-200 font-mono font-black text-base outline-none focus:border-cyan-400"
                         />
                         {scaleSellPricePerKgInput !== "" && (
                           <button
@@ -11057,8 +11251,8 @@ export function GlassBarcodeScannerCart({
 
                 {/* Seletor de Colaborador (Com Nome, Sem Nome ou Digitar na Hora) + Forma de Pagamento */}
                 <div className="p-3 bg-slate-900/90 border border-emerald-500/30 rounded-xl space-y-2.5">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="flex-1 space-y-1.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+                    <div className="flex-1 min-w-0 max-w-full space-y-1.5">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <label className="text-[10.5px] font-black uppercase text-emerald-300">
                           👤 Nome no Recibo / Receber Pagamento:
@@ -11125,7 +11319,7 @@ export function GlassBarcodeScannerCart({
                       </div>
 
                       {scrapCollabMode === "cadastrado" && !isScrapFounderActive && (
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 min-w-0 max-w-full">
                           <select
                             value={activeCollab?.id || selectedCollabId}
                             onChange={(e) => {
@@ -11139,7 +11333,7 @@ export function GlassBarcodeScannerCart({
                                 setSelectedCollabId(v);
                               }
                             }}
-                            className="flex-1 min-h-[44px] bg-slate-950 border border-emerald-500/35 rounded-xl px-3 text-white font-bold text-xs sm:text-sm outline-none"
+                            className="flex-1 min-w-0 w-full max-w-full truncate min-h-[44px] bg-slate-950 border border-emerald-500/35 rounded-xl px-3 text-white font-bold text-xs sm:text-sm outline-none"
                           >
                             <option value="__sem_nome__">🪪 Sem Nome no Recibo (Avulso / Direto)</option>
                             <option value="__digitar_nome__">✍️ Digitar Outro Nome na Hora...</option>
@@ -11204,13 +11398,13 @@ export function GlassBarcodeScannerCart({
                       )}
 
                       {scrapCollabMode === "nome_avulso" && (
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
                           <input
                             type="text"
                             value={scrapCustomCollabName}
                             onChange={(e) => setScrapCustomCollabName(e.target.value)}
                             placeholder="Digite o nome no recibo (ou deixe vazio p/ Sem Nome)"
-                            className="flex-1 min-h-[44px] bg-slate-950 border border-amber-400/50 rounded-xl px-3 text-white font-bold text-xs sm:text-sm outline-none"
+                            className="flex-1 min-w-0 w-full min-h-[44px] bg-slate-950 border border-amber-400/50 rounded-xl px-3 text-white font-bold text-xs sm:text-sm outline-none"
                           />
                           <button
                             type="button"
@@ -11334,14 +11528,14 @@ export function GlassBarcodeScannerCart({
                                 <label className="text-[10px] font-black uppercase text-emerald-300 block">
                                   Quanto está pagando agora (R$):
                                 </label>
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5 min-w-0">
                                   <input
                                     type="text"
                                     inputMode="decimal"
                                     value={scrapPartialPaidInput}
                                     onChange={(e) => setScrapPartialPaidInput(e.target.value)}
                                     placeholder="Ex: 6,00"
-                                    className="flex-1 min-h-[42px] bg-slate-950 border border-emerald-500/50 rounded-xl px-2.5 text-center text-white font-mono font-black text-base outline-none"
+                                    className="flex-1 min-w-0 w-full min-h-[42px] bg-slate-950 border border-emerald-500/50 rounded-xl px-2.5 text-center text-white font-mono font-black text-base outline-none"
                                   />
                                   {refTotal > 0 && (
                                     <button
@@ -11432,13 +11626,13 @@ export function GlassBarcodeScannerCart({
                                 <span className="text-[10px] font-black uppercase text-amber-300 block">
                                   Data Prevista (Opcional — sai na notinha):
                                 </span>
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5 min-w-0">
                                   <input
                                     type="text"
                                     value={scrapPartialDueDate}
                                     onChange={(e) => setScrapPartialDueDate(e.target.value)}
                                     placeholder="Ex: Amanhã ou 30/11/2026"
-                                    className="flex-1 min-h-[36px] bg-slate-950 border border-amber-500/40 rounded-lg px-2 text-xs text-white font-bold outline-none"
+                                    className="flex-1 min-w-0 w-full min-h-[36px] bg-slate-950 border border-amber-500/40 rounded-lg px-2 text-xs text-white font-bold outline-none"
                                   />
                                   <input
                                     type="date"
@@ -15121,13 +15315,13 @@ export function GlassBarcodeScannerCart({
                 <label className="text-[10px] font-black uppercase text-slate-300 block">
                   Nome da Garrafa ou Pote: *
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <input
                     type="text"
                     value={editingBottle.name}
                     onChange={(e) => setEditingBottle((prev) => (prev ? { ...prev, name: e.target.value } : null))}
                     placeholder="Ex: Cachaça 51 900ml, Pote de Palmito 500g, Longneck Corona..."
-                    className="flex-1 bg-slate-950 border border-white/10 focus:border-emerald-400 rounded-xl px-3 py-2 text-sm font-bold text-white outline-none"
+                    className="flex-1 min-w-0 w-full bg-slate-950 border border-white/10 focus:border-emerald-400 rounded-xl px-3 py-2 text-sm font-bold text-white outline-none"
                   />
                   {/* SELETOR DE EMOJI */}
                   <select
@@ -15219,8 +15413,8 @@ export function GlassBarcodeScannerCart({
                   </span>
                 </div>
 
-                <div className="flex items-center gap-3">
-                  <div className="relative flex-1">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="relative flex-1 min-w-0">
                     <input
                       type="text"
                       inputMode="decimal"
@@ -15343,7 +15537,7 @@ export function GlassBarcodeScannerCart({
                 </div>
 
                 {/* Código 1 (Principal) */}
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <span className="text-[10px] font-black text-emerald-300 w-16 shrink-0">Cód. 1:</span>
                   <input
                     type="text"
@@ -15352,7 +15546,7 @@ export function GlassBarcodeScannerCart({
                       setEditingBottle((prev) => (prev ? { ...prev, barcode: e.target.value.trim() } : null))
                     }
                     placeholder="Principal (ex: 78936683)"
-                    className="flex-1 min-h-[44px] bg-slate-900 border border-white/15 focus:border-emerald-400 rounded-xl px-3 py-2 text-sm font-mono font-bold text-white outline-none"
+                    className="flex-1 min-w-0 w-full min-h-[44px] bg-slate-900 border border-white/15 focus:border-emerald-400 rounded-xl px-3 py-2 text-sm font-mono font-bold text-white outline-none"
                   />
                   <button
                     type="button"
@@ -15370,7 +15564,7 @@ export function GlassBarcodeScannerCart({
 
                 {/* Códigos Extras 2 a 5 */}
                 {[0, 1, 2, 3].map((slotIdx) => (
-                  <div key={slotIdx} className="flex items-center gap-2">
+                  <div key={slotIdx} className="flex items-center gap-2 min-w-0">
                     <span className="text-[10px] font-black text-slate-400 w-16 shrink-0">Cód. {slotIdx + 2}:</span>
                     <input
                       type="text"
@@ -15390,7 +15584,7 @@ export function GlassBarcodeScannerCart({
                         });
                       }}
                       placeholder={`Opcional ${slotIdx + 2} (ex: outra marca mesmo peso)`}
-                      className="flex-1 min-h-[44px] bg-slate-900 border border-white/10 focus:border-emerald-400 rounded-xl px-3 py-2 text-xs sm:text-sm font-mono font-bold text-white outline-none"
+                      className="flex-1 min-w-0 w-full min-h-[44px] bg-slate-900 border border-white/10 focus:border-emerald-400 rounded-xl px-3 py-2 text-xs sm:text-sm font-mono font-bold text-white outline-none"
                     />
                     <button
                       type="button"
@@ -15525,8 +15719,8 @@ export function GlassBarcodeScannerCart({
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <div className="relative flex-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="relative flex-1 min-w-0">
                     <input
                       type="text"
                       inputMode="decimal"

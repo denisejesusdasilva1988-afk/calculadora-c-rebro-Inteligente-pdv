@@ -993,7 +993,7 @@ export default function App() {
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [showPlayStorePwaHelper, setShowPlayStorePwaHelper] = useState(false);
   const [showUpdateGuide, setShowUpdateGuide] = useState(false);
-  const [showUpdateTopBanner, setShowUpdateTopBanner] = useState(true);
+  const [showUpdateTopBanner, setShowUpdateTopBanner] = useState(false);
   const [showManualGuideInCard, setShowManualGuideInCard] = useState(false);
   const [installGuideTab, setInstallGuideTab] = useState<"ios" | "android" | "desktop">("ios");
   const [showPwaBanner, setShowPwaBanner] = useState(() => {
@@ -1665,6 +1665,7 @@ export default function App() {
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [showAllTabs, setShowAllTabs] = useState(false);
+  const [showFullAppHub, setShowFullAppHub] = useState(false);
   const [pdvActiveSubTab, setPdvActiveSubTab] = useState<string | null>(() => {
     try {
       const saved = localStorage.getItem("app_pdv_active_subtab_v1");
@@ -8858,52 +8859,31 @@ export default function App() {
 
       {/* Dynamic Header with Branding */}
       <header className="w-full bg-slate-950/90 backdrop-blur-md border-b border-emerald-500/20 sticky top-0 z-50">
-        <div className="w-full max-w-6xl mx-auto flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-4 py-2 sm:py-3.5 min-w-0">
-          <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
-            <button
-              onClick={() => setIsSidebarOpen(true)}
-              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 active:scale-95 text-slate-300 hover:text-white transition-all cursor-pointer shrink-0 flex items-center justify-center border border-white/5 shadow-sm"
-              title="Abrir Menu Lateral"
-              id="sidebar-toggle-btn"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <div className="w-9 h-9 bg-slate-900 rounded-xl overflow-hidden flex items-center justify-center shadow-lg border border-white/10 shrink-0">
-              <img src="/icon.svg" className="w-full h-full object-cover" alt="Logo Cérebro" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
-            </div>
-            <div className="flex flex-col min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-[11px] font-black uppercase text-white tracking-wider">
+        <div className="w-full max-w-6xl mx-auto flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 px-3 sm:px-4 py-1.5 sm:py-2.5 min-w-0">
+          <div className="flex items-center justify-between gap-2 w-full sm:w-auto shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                onClick={() => setIsSidebarOpen(true)}
+                className="min-w-[40px] min-h-[40px] p-2 rounded-xl bg-white/5 hover:bg-white/10 active:scale-95 text-slate-300 hover:text-white transition-all cursor-pointer shrink-0 flex items-center justify-center border border-white/5 shadow-sm"
+                title="Abrir Menu Lateral"
+                id="sidebar-toggle-btn"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              <div className="w-8 h-8 bg-slate-900 rounded-xl overflow-hidden flex items-center justify-center shadow-lg border border-white/10 shrink-0">
+                <img src="/icon.svg" className="w-full h-full object-cover" alt="Logo Cérebro" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+              </div>
+              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                <span className="text-[11px] font-black uppercase text-white tracking-wider truncate">
                   Calculadora Cérebro
                 </span>
                 <span className="text-[8px] font-bold text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded-full leading-none shrink-0">{runningVersion}</span>
-              </div>
-              <button
-                type="button"
-                onClick={handleForcePwaUpdate}
-                className="mt-1 text-[8px] font-extrabold text-amber-300 hover:text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 px-2 py-0.5 rounded-lg border border-amber-500/30 w-fit flex items-center gap-1 cursor-pointer transition-all shadow-sm shadow-amber-500/5 hover:scale-[1.02] active:scale-95 shrink-0"
-                title="Clique aqui para atualizar a calculadora para a versão mais recente e limpar a memória antiga do seu celular"
-              >
-                <RefreshCw className="w-2.5 h-2.5 animate-spin" style={{ animationDuration: '10s' }} />
-                <span>Atualizar App (Limpar Memória) 📱⚡️</span>
-              </button>
-              <button
-                type="button"
-                onClick={forceRestoreFromCloud}
-                className="mt-1 text-[8px] font-extrabold text-cyan-300 hover:text-cyan-200 bg-cyan-500/15 hover:bg-cyan-500/25 px-2 py-0.5 rounded-lg border border-cyan-500/30 w-fit flex items-center gap-1 cursor-pointer transition-all shadow-sm shadow-cyan-500/5 hover:scale-[1.02] active:scale-95 shrink-0"
-                title="Restaurar configurações e dados anteriores salvos na nuvem ou no dispositivo"
-              >
-                <RotateCcw className="w-2.5 h-2.5 text-cyan-300" />
-                <span>Recuperar Configurações Antigas 🔄</span>
-              </button>
-              {!isOnline && (
-                <div className="flex items-center gap-1 mt-1">
-                  <WifiOff className="w-2 h-2 text-amber-500" />
-                  <span className="text-[7px] font-black uppercase text-amber-500 bg-amber-500/10 self-start px-1 rounded leading-none">
-                    Modo Offline
+                {!isOnline && (
+                  <span className="text-[7px] font-black uppercase text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded-full leading-none flex items-center gap-1 shrink-0">
+                    <WifiOff className="w-2.5 h-2.5" /> Offline
                   </span>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           </div>
 
@@ -8941,7 +8921,8 @@ export default function App() {
                   } as any);
                 }
                 setActiveTab("calc");
-                handleSetNotepadMode("pdv", true);
+                setShowFullAppHub(false);
+                handleSetNotepadMode("pdv", true, undefined, null);
               }}
               className={`shrink-0 flex items-center justify-center gap-1.5 py-2 px-3.5 rounded-xl transition-all cursor-pointer font-bold whitespace-nowrap active:scale-95 ${
                 activeTab === "calc" && notepadMode === "pdv" && pdvCheckoutOnly
@@ -8950,9 +8931,9 @@ export default function App() {
               }`}
               title="Frente de Caixa Rápido - Lançar produtos, código de barras, cartões, dinheiro e troco sem poluição"
             >
-              <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+              <Zap className="w-3.5 h-3.5 shrink-0" />
               <span className="text-[10px] font-black uppercase tracking-tight">
-                Vendas 🛒
+                Vendas ⚡
               </span>
             </button>
 
@@ -8966,8 +8947,34 @@ export default function App() {
                   } as any);
                 }
                 setActiveTab("calc");
-                handleSetNotepadMode("pdv", false);
-                setPdvActiveSubTab("impressoras");
+                setShowFullAppHub(false);
+                handleSetNotepadMode("pdv", false, undefined, "ferro_velho_outros");
+              }}
+              className={`shrink-0 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl transition-all cursor-pointer font-bold whitespace-nowrap active:scale-95 ${
+                activeTab === "calc" && notepadMode === "pdv" && !pdvCheckoutOnly && (pdvActiveSubTab === "ferro_velho_outros" || pdvActiveSubTab === "ferro_velho")
+                  ? "bg-cyan-600 text-white shadow-md shadow-cyan-500/20 ring-1 ring-cyan-400" 
+                  : "text-cyan-400 hover:text-white hover:bg-cyan-500/10 border border-cyan-500/20"
+              }`}
+              title="Compra Rápida no Portão, Balança Digital e Pátio de Vidros"
+            >
+              <Recycle className="w-3.5 h-3.5 shrink-0" />
+              <span className="text-[10px] font-black uppercase tracking-tight">
+                Ferro Velho ♻️
+              </span>
+            </button>
+
+            <button
+              onClick={() => {
+                if (!user) {
+                  setUser({
+                    uid: "guest_visitor",
+                    email: "visitante@cerebrointeligente.com",
+                    displayName: "Visitante Convidado"
+                  } as any);
+                }
+                setActiveTab("calc");
+                setShowFullAppHub(false);
+                handleSetNotepadMode("pdv", false, undefined, "impressoras");
               }}
               className={`shrink-0 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl transition-all cursor-pointer font-bold whitespace-nowrap active:scale-95 ${
                 activeTab === "calc" && notepadMode === "pdv" && pdvActiveSubTab === "impressoras"
@@ -8978,7 +8985,7 @@ export default function App() {
             >
               <Printer className="w-3.5 h-3.5 shrink-0" />
               <span className="text-[10px] font-black uppercase tracking-tight">
-                Bobinas & Impressoras 🖨️
+                Impressoras 🖨️
               </span>
             </button>
 
@@ -10759,7 +10766,7 @@ export default function App() {
                 </div>
               </div>
             </header>
-          ) : (notepadMode === "pdv" && pdvCheckoutOnly) ? null : (
+          ) : (notepadMode === "pdv" && (pdvCheckoutOnly || !showFullAppHub)) ? null : (
             <header className="w-full bg-gradient-to-r from-slate-900 via-slate-950 to-slate-900 border-b border-white/5 px-6 py-6 sm:py-8 shadow-md animate-fadeIn">
               <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-left">
                 <div className="space-y-1">
@@ -10803,9 +10810,9 @@ export default function App() {
           )}
 
           {/* Main Container */}
-          <main className={`w-full max-w-6xl mx-auto px-4 ${notepadMode === "pdv" && pdvCheckoutOnly ? "py-3 flex flex-col gap-4" : "py-8 flex flex-col gap-8"}`}>
+          <main className={`w-full max-w-6xl mx-auto px-2.5 sm:px-4 ${notepadMode === "pdv" && (pdvCheckoutOnly || !showFullAppHub) ? "py-2 flex flex-col gap-2.5" : "py-8 flex flex-col gap-8"}`}>
             {/* Unified PIN Login & Identification Card */}
-            {notepadMode === "pdv" && !pdvCheckoutOnly && (
+            {notepadMode === "pdv" && !pdvCheckoutOnly && showFullAppHub && (
               <div className="bg-gradient-to-br from-slate-900 via-slate-950 to-indigo-950/20 border border-white/10 rounded-[2.5rem] p-6 shadow-xl space-y-4 text-left">
               <div className="border-b border-white/5 pb-3">
                 <h3 className="text-white text-sm font-black uppercase tracking-wider flex items-center gap-2">
@@ -10947,7 +10954,7 @@ export default function App() {
           )}
 
             {/* Meus Dados Pessoais e Histórico de Contas Vinculadas */}
-            {user && !(notepadMode === "pdv" && pdvCheckoutOnly) && (
+            {user && !(notepadMode === "pdv" && (pdvCheckoutOnly || !showFullAppHub)) && (
               <div className="bg-slate-900 border border-slate-800 p-6 rounded-[2rem] shadow-xl space-y-4">
                 <div className="flex items-center justify-between border-b border-white/5 pb-3">
                   <div className="flex items-center gap-2">
@@ -11312,73 +11319,65 @@ export default function App() {
               </div>
             )}
 
-            {/* When in dedicated checkout mode: Show only the clean Cashier status bar */}
-            {notepadMode === "pdv" && pdvCheckoutOnly ? (
-              <div className="flex items-center justify-between bg-slate-900/90 border border-emerald-500/30 px-4 py-3 rounded-2xl shadow-xl">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                  <div>
-                    <h2 className="text-xs sm:text-sm font-black text-white uppercase tracking-wider flex items-center gap-1.5 leading-none">
-                      🛒 Frente de Caixa Rápido (PDV Balcão)
-                    </h2>
-                    <p className="text-[9.5px] text-emerald-400 font-bold uppercase tracking-tight mt-0.5">
-                      Vendas Diretas • Código de Barras, Carrinho, Troco & Comprovante
-                    </p>
-                  </div>
+            {/* When in Modo Clean PDV or dedicated checkout: Show only a 1-line compact bar above PDVModule */}
+            {notepadMode === "pdv" && (pdvCheckoutOnly || !showFullAppHub) ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/90 border border-emerald-500/25 px-3 py-2 rounded-2xl shadow-lg">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[11px] font-black text-emerald-300 uppercase tracking-wider truncate">
+                    ⚡ Modo Clean • {getNicheLabel(selectedNiche, customNiches)}
+                  </span>
                 </div>
 
-                <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                   <button
                     type="button"
                     onClick={() => setIsSidebarOpen(true)}
-                    className="text-[10px] font-black uppercase tracking-wider text-amber-300 hover:text-white bg-amber-500/20 hover:bg-amber-500/30 px-3 py-1.5 rounded-xl border border-amber-500/30 transition-all cursor-pointer flex items-center gap-1 shadow-sm active:scale-95"
-                    title="Abrir o menu lateral com todas as opções e ferramentas"
+                    className="min-h-[36px] text-[10px] font-black uppercase tracking-wider text-amber-300 hover:text-white bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1.5 rounded-xl border border-amber-500/30 transition-all cursor-pointer flex items-center gap-1 active:scale-95"
+                    title="Abrir menu lateral"
                   >
                     <Menu className="w-3.5 h-3.5 text-amber-400" />
-                    <span>☰ Menu Geral</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleSetNotepadMode("pricing")}
-                    className="text-[10px] font-black uppercase tracking-wider text-cyan-300 hover:text-white bg-cyan-500/15 hover:bg-cyan-500/25 px-3 py-1.5 rounded-xl border border-cyan-500/30 transition-all cursor-pointer flex items-center gap-1 shadow-sm active:scale-95"
-                    title="Calculadora de Precificação, Markup e Banco de Sucata"
-                  >
-                    <Percent className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>♻️ Sucata & Preços</span>
+                    <span>Menu</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => handleSetNotepadMode("segmentos")}
-                    className="text-[10px] font-black uppercase tracking-wider text-purple-300 hover:text-white bg-purple-500/15 hover:bg-purple-500/25 px-3 py-1.5 rounded-xl border border-purple-500/30 transition-all cursor-pointer flex items-center gap-1 shadow-sm active:scale-95"
+                    className="min-h-[36px] text-[10px] font-black uppercase tracking-wider text-purple-300 hover:text-white bg-purple-500/15 hover:bg-purple-500/25 px-2.5 py-1.5 rounded-xl border border-purple-500/30 transition-all cursor-pointer flex items-center gap-1 active:scale-95"
                     title="Trocar de Segmento / Ramo de Negócio"
                   >
                     <Store className="w-3.5 h-3.5 text-purple-400" />
-                    <span>🏢 Segmentos</span>
+                    <span>Negócios</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => handleSetNotepadMode("pdv", false)}
-                    className="text-[10px] font-black uppercase tracking-wider text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-xl border border-white/10 transition-all cursor-pointer flex items-center gap-1"
-                    title="Abrir o painel completo de relatórios e configurações"
+                    onClick={() => {
+                      if (pdvCheckoutOnly) setPdvCheckoutOnly(false);
+                      setShowFullAppHub(true);
+                    }}
+                    className="min-h-[36px] text-[10px] font-black uppercase tracking-wider text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 rounded-xl border border-white/10 transition-all cursor-pointer flex items-center gap-1 active:scale-95"
+                    title="Expandir Painel Completo, Dados Pessoais, Planos e todas as 7 categorias"
                   >
-                    <span>⚙️ Painel Geral</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleSetNotepadMode("notes")}
-                    className="text-[10px] font-black uppercase tracking-wider text-emerald-300 hover:text-white bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-1.5 rounded-xl border border-emerald-500/30 transition-all cursor-pointer flex items-center gap-1"
-                    title="Ir para o Bloco de Notas e Utilidades"
-                  >
-                    <span>📝 Utilidades</span>
+                    <span>📂 Painel &amp; Dados</span>
                   </button>
                 </div>
               </div>
             ) : (
               <div className="flex flex-col gap-4 mb-[-1.5rem] relative z-40">
+              {notepadMode === "pdv" && showFullAppHub && (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 bg-emerald-950/60 border border-emerald-500/35 rounded-2xl mx-2">
+                  <span className="text-[11px] font-bold text-emerald-200">
+                    Painel Completo aberto
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowFullAppHub(false)}
+                    className="min-h-[36px] px-3 py-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[10px] uppercase tracking-wider rounded-xl cursor-pointer transition-all active:scale-95"
+                  >
+                    ⚡ Voltar p/ Modo Clean
+                  </button>
+                </div>
+              )}
               {/* PLAN STATUS AND UPGRADE PILL BAR */}
               <div className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-900/90 border border-white/10 rounded-2xl mx-2 shadow-lg">
                 <div className="flex items-center gap-2 truncate">
@@ -12184,7 +12183,7 @@ export default function App() {
 
             {/* Notepad Paper */}
             <div className="relative">
-              {!(notepadMode === "pdv" && pdvCheckoutOnly) && (
+              {!(notepadMode === "pdv" && (pdvCheckoutOnly || !showFullAppHub)) && (
               <div
                 className={`${
                   notepadMode === "notes"

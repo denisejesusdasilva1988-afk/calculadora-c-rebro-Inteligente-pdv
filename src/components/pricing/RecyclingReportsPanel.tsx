@@ -399,7 +399,7 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
               className="min-h-[48px] px-4 py-2.5 bg-gradient-to-r from-cyan-400 to-emerald-400 hover:from-cyan-300 hover:to-emerald-300 active:scale-[0.98] text-slate-950 font-black text-xs sm:text-sm rounded-xl shadow-lg shadow-cyan-500/20 flex items-center gap-2 cursor-pointer touch-manipulation whitespace-nowrap shrink-0"
             >
               <Truck className="w-4 h-4 shrink-0" />
-              <span>Baixa / Venda do Dia (Carrocinha)</span>
+              <span>Despachar Pátio (Bags / Re-pesagem)</span>
             </button>
 
             <button
@@ -1618,6 +1618,61 @@ export const RecyclingReportsPanel: React.FC<RecyclingReportsPanelProps> = ({
           </div>
         </div>
       </div>
+
+      {/* RESUMO DE DESPACHOS DO PÁTIO (RE-PESAGEM EM BAGS — NÃO CONTA COMO NOVA COMPRA) */}
+      {(report.soldScrapKg > 0 || report.dispatchedOwnKg > 0 || report.dispatchedBagTareKg > 0) && (
+        <div className="bg-slate-900 border border-cyan-500/35 rounded-2xl p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-sm font-black text-cyan-300 flex items-center gap-2">
+              <Truck className="w-4 h-4 shrink-0" />
+              <span>Despachos do Pátio (Re-pesagem nas Bags — Saída p/ Centro de Reciclagem)</span>
+            </h4>
+            <span className="text-[11px] font-bold text-emerald-300">
+              Não gera nova compra no caixa · Apenas entrada e baixa do pátio
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums">
+            <div className="p-2.5 bg-slate-950 rounded-xl border border-white/5">
+              <span className="text-slate-400 block text-[11px]">Líquido Despachado</span>
+              <strong className="text-sm font-mono text-white">
+                {formatWeightKgDetailed(report.soldScrapKg)} kg
+              </strong>
+              {report.dispatchedBagTareKg > 0 && (
+                <span className="text-[10px] text-amber-300 block">
+                  Bruto {formatWeightKgDetailed(report.dispatchedGrossKg)} − Tara {formatWeightKgDetailed(report.dispatchedBagTareKg)}
+                </span>
+              )}
+            </div>
+            <div className="p-2.5 bg-slate-950 rounded-xl border border-white/5">
+              <span className="text-slate-400 block text-[11px]">Parte Comprada</span>
+              <strong className="text-sm font-mono text-amber-300">
+                {formatWeightKgDetailed(report.dispatchedBoughtKg)} kg
+              </strong>
+              <span className="text-[10px] text-slate-400 block">
+                Custo R$ {formatBrl(report.soldScrapCost)}
+              </span>
+            </div>
+            <div className="p-2.5 bg-slate-950 rounded-xl border border-amber-500/25">
+              <span className="text-amber-300 block text-[11px]">👑 Coleta Própria (100%)</span>
+              <strong className="text-sm font-mono text-emerald-300">
+                {formatWeightKgDetailed(report.dispatchedOwnKg)} kg
+              </strong>
+              <span className="text-[10px] text-emerald-300 block">
+                +R$ {formatBrl(report.dispatchedOwnRevenue)} (Lucro 100%)
+              </span>
+            </div>
+            <div className="p-2.5 bg-slate-950 rounded-xl border border-emerald-500/25">
+              <span className="text-slate-400 block text-[11px]">Lucro nos Despachos</span>
+              <strong className={`text-sm font-mono ${report.soldScrapProfit >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                {report.soldScrapProfit >= 0 ? "+" : ""}R$ {formatBrl(report.soldScrapProfit)}
+              </strong>
+              <span className="text-[10px] text-cyan-300 block">
+                Recebido: R$ {formatBrl(report.soldScrapRevenue)}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* SEPARAÇÃO LIMPA P/ FECHAMENTO: APENAS COMPRAS PAGAS C/ CAIXA × COLETAS PRÓPRIAS (100%) × TUDO P/ REVENDA */}
       <div className="bg-slate-900 border border-cyan-500/35 rounded-3xl p-4 sm:p-5 space-y-3.5">
