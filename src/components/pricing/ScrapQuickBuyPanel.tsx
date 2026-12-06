@@ -696,10 +696,9 @@ export const ScrapQuickBuyPanel: React.FC<ScrapQuickBuyPanelProps> = ({
             <button
               type="button"
               onClick={handleAddCurrentToBasket}
-              disabled={currentWeight <= 0}
-              className="min-h-[44px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-semibold text-cyan-300 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="min-h-[46px] px-3.5 rounded-xl bg-red-600 hover:bg-red-500 active:scale-[0.98] border-2 border-red-400 shadow-lg shadow-red-600/35 text-xs sm:text-sm font-black text-white flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-all"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-4 h-4 stroke-[3]" />
               <span>Somar + Material</span>
             </button>
           </div>

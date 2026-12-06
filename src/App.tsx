@@ -1493,6 +1493,13 @@ export default function App() {
   // Push notifications enforcement state (Supermercados & Mercadinhos)
   const [pushPermission, setPushPermission] = useState<PushPermissionState>(() => getPushPermissionState());
   const [isPushGateOpen, setIsPushGateOpen] = useState<boolean>(false);
+  const [pushBannerDismissed, setPushBannerDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("push_gate_dismissed_v1") === "true";
+    } catch {
+      return false;
+    }
+  });
 
   const openSubscriptionModal = (featureName?: string, tier?: SubscriptionTier) => {
     setTargetPlanFeature(featureName || "");
@@ -1515,21 +1522,28 @@ export default function App() {
     }
   };
 
-  // Inicializa teste gratuito de 30 dias, solicita Push obrigatório de ofertas e restaura assinatura Play Store
+  // Inicializa teste gratuito de 30 dias, solicita Push de ofertas (se não dispensado) e restaura assinatura Play Store
   useEffect(() => {
     getTrialStatus();
 
     const currentPerm = getPushPermissionState();
     setPushPermission(currentPerm);
-    let alreadyShownSession = false;
+    if (currentPerm === "granted") {
+      setIsPushGateOpen(false);
+    }
+    let alreadyShownOrDismissed = false;
     try {
-      alreadyShownSession = sessionStorage.getItem("push_gate_seen_session") === "true";
+      alreadyShownOrDismissed =
+        sessionStorage.getItem("push_gate_seen_session") === "true" ||
+        localStorage.getItem("push_gate_dismissed_v1") === "true";
     } catch {}
 
     let pushTimer: ReturnType<typeof setTimeout> | undefined;
-    if (currentPerm === "default" && !alreadyShownSession) {
+    if (currentPerm === "default" && !alreadyShownOrDismissed) {
       pushTimer = setTimeout(() => {
-        setIsPushGateOpen(true);
+        if (getPushPermissionState() === "default") {
+          setIsPushGateOpen(true);
+        }
       }, 1200);
     }
 
@@ -1568,8 +1582,23 @@ export default function App() {
     };
   }, []);
 
+  const dismissPushGate = () => {
+    try {
+      sessionStorage.setItem("push_gate_seen_session", "true");
+      localStorage.setItem("push_gate_dismissed_v1", "true");
+    } catch {}
+    setPushBannerDismissed(true);
+    setIsPushGateOpen(false);
+  };
+
   const requestPushNotificationPermission = async () => {
     const currentPerm = getPushPermissionState();
+    if (currentPerm === "granted") {
+      setPushPermission("granted");
+      setIsPushGateOpen(false);
+      showNotification("🔔 Alertas de Supermercados e Mercadinhos já estão ativos!", "success");
+      return;
+    }
     if (currentPerm === "denied") {
       setPushPermission("denied");
       setIsPushGateOpen(true);
@@ -1588,7 +1617,7 @@ export default function App() {
         showNotification("🔔 Alertas de Supermercados e Mercadinhos ativados no seu celular!", "success");
       } else {
         setIsPushGateOpen(true);
-        showNotification("Ative as notificações para receber promoções de supermercados e mercadinhos!", "info");
+        showNotification("Ative as notificações ou feche o aviso quando preferir.", "info");
       }
     } catch {
       showNotification("Não foi possível ativar notificações no momento.", "error");
@@ -13089,51 +13118,47 @@ export default function App() {
                             }}
                           />
 
-                          {/* 🔔 BARRA DE ATIVAÇÃO DE PUSH NOTIFICATIONS PARA CLIENTES */}
-                          <div className={`border rounded-2xl p-3.5 flex flex-col sm:flex-row items-center justify-between gap-3 text-left ${
-                            pushPermission === "granted"
-                              ? "bg-emerald-950/90 border-emerald-500/40"
-                              : "bg-slate-900 border-red-500/40 shadow-lg shadow-red-500/10"
-                          }`}>
-                            <div className="flex items-center gap-3">
-                              <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                                pushPermission === "granted"
-                                  ? "bg-emerald-500/20 text-emerald-400"
-                                  : "bg-red-500/20 text-red-400"
-                              }`}>
-                                <Bell className={`w-5 h-5 ${pushPermission === "granted" ? "" : "animate-bounce"}`} />
+                          {/* 🔔 BARRA DE ATIVAÇÃO DE PUSH NOTIFICATIONS PARA CLIENTES (SOME APÓS PERMITIR OU FECHAR) */}
+                          {pushPermission !== "granted" && !pushBannerDismissed && (
+                            <div className="border rounded-2xl p-3.5 flex flex-col sm:flex-row items-center justify-between gap-3 text-left bg-slate-900 border-red-500/40 shadow-lg shadow-red-500/10">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-red-500/20 text-red-400">
+                                  <Bell className="w-5 h-5 animate-bounce" />
+                                </div>
+                                <div className="min-w-0">
+                                  <span className="text-xs font-black text-white uppercase tracking-wider block">
+                                    🔔 Ative Alertas de Supermercados e Mercadinhos no Celular
+                                  </span>
+                                  <span className="text-[10px] text-slate-300 block">
+                                    Receba avisos no celular quando Guanabara, Assaí e mercadinhos do bairro publicarem promoções!
+                                  </span>
+                                </div>
                               </div>
-                              <div>
-                                <span className="text-xs font-black text-white uppercase tracking-wider block">
-                                  {pushPermission === "granted"
-                                    ? "✅ Alertas de Supermercados & Mercadinhos Ativos!"
-                                    : "🔔 Ative Alertas de Supermercados e Mercadinhos no Celular"}
-                                </span>
-                                <span className="text-[10px] text-slate-300 block">
-                                  {pushPermission === "granted"
-                                    ? "Você receberá avisos em tempo real sempre que chegarem novos folhetos e promoções do bairro."
-                                    : "Receba avisos no celular quando Guanabara, Assaí e mercadinhos do bairro publicarem promoções!"}
-                                </span>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={requestPushNotificationPermission}
+                                  className="px-4 py-2 active:scale-95 text-white rounded-xl text-[10px] font-black uppercase tracking-wider transition-all shadow-md shrink-0 cursor-pointer flex items-center gap-1.5 bg-red-500 hover:bg-red-400"
+                                >
+                                  <Bell className="w-3.5 h-3.5" />
+                                  <span>
+                                    {pushPermission === "denied"
+                                      ? "Como Desbloquear ⚙️"
+                                      : "Permitir Alertas Agora 🔔"}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={dismissPushGate}
+                                  aria-label="Fechar barra de notificações push"
+                                  title="Fechar"
+                                  className="min-w-[36px] min-h-[36px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+                                >
+                                  <X className="w-4 h-4" />
+                                </button>
                               </div>
                             </div>
-                            <button
-                              onClick={requestPushNotificationPermission}
-                              className={`px-4 py-2 active:scale-95 text-white rounded-xl text-[10px] font-black uppercase tracking-wider transition-all shadow-md shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                                pushPermission === "granted"
-                                  ? "bg-emerald-600 hover:bg-emerald-500"
-                                  : "bg-red-500 hover:bg-red-400"
-                              }`}
-                            >
-                              <Bell className="w-3.5 h-3.5" />
-                              <span>
-                                {pushPermission === "granted"
-                                  ? "Alertas Ativos ✓"
-                                  : pushPermission === "denied"
-                                  ? "Como Desbloquear ⚙️"
-                                  : "Permitir Alertas Agora 🔔"}
-                              </span>
-                            </button>
-                          </div>
+                          )}
 
                           <div className="flex gap-2 overflow-x-auto no-scrollbar pb-2">
                             {[
@@ -16727,17 +16752,21 @@ export default function App() {
         onNotify={showNotification}
       />
 
-      {/* Modal Obrigatório de Ativação de Notificações Push (Supermercados & Mercadinhos) */}
+      {/* Modal de Ativação de Notificações Push (Fecha no X, Agora Não ou automaticamente ao Permitir) */}
       <PushNotificationGateModal
         isOpen={isPushGateOpen}
         permissionState={pushPermission}
-        onRequestPermission={requestPushNotificationPermission}
-        onDismissWhenBlocked={() => {
-          try {
-            sessionStorage.setItem("push_gate_seen_session", "true");
-          } catch {}
-          setIsPushGateOpen(false);
+        onPermissionUpdated={(next) => {
+          setPushPermission(next);
+          if (next === "granted") {
+            try {
+              sessionStorage.setItem("push_gate_seen_session", "true");
+            } catch {}
+            setIsPushGateOpen(false);
+          }
         }}
+        onDismissTemporarily={dismissPushGate}
+        showNotification={showNotification}
       />
     </div>
   );
