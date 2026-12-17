@@ -48,10 +48,17 @@ import {
   Coffee,
   Home,
   Beer,
-  Wrench
+  Wrench,
+  Globe
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { jsPDF } from "jspdf";
+import { BrechoSiteIntegrationModal } from "./BrechoSiteIntegrationModal";
+import {
+  loadBrechoSiteConfig,
+  loadSyncedSitePieces,
+  updateExternalBrechoPieceStatus
+} from "../utils/brechoSiteSync";
 
 // Types
 export type CommercialSegment = "brecho" | "mercadinho" | "padaria" | "sacolao" | "acougue" | "salao_beleza" | "barbearia" | "manicure" | "bar" | "pensao" | "restaurante" | "comercio_geral" | "mecanico" | "loja_racao" | "aviario";
@@ -65,6 +72,11 @@ export interface GarimpoItem {
   condition: string;
   status: "available" | "sold";
   createdAt: string;
+  externalSiteId?: string;
+  sku?: string;
+  brand?: string;
+  imageUrl?: string;
+  source?: "manual" | "site_brecho";
 }
 
 export interface PerishableItem {
@@ -409,6 +421,7 @@ export const BrechoSalesModule = React.memo(({
   const [garimpoSize, setGarimpoSize] = useState("M");
   const [garimpoCondition, setGarimpoCondition] = useState("Excelente");
   const [isAddingGarimpo, setIsAddingGarimpo] = useState(false);
+  const [isSiteIntegrationOpen, setIsSiteIntegrationOpen] = useState(false);
 
   const [perishableName, setPerishableName] = useState("");
   const [perishableCode, setPerishableCode] = useState("");
@@ -2605,6 +2618,31 @@ ${emitenteNome.trim() ? `Obrigado por sua preferência e confiança! ❤️` : `
         }
         return g;
       }));
+
+      // Automatically push sold status back to connected Brechó Website if configured
+      if (item.externalSiteId) {
+        const siteCfg = loadBrechoSiteConfig(userId);
+        if (siteCfg.autoMarkSoldOnSite) {
+          const cached = loadSyncedSitePieces(userId).find(p => p.externalId === item.externalSiteId);
+          if (cached && siteCfg.firebaseConfig.projectId && siteCfg.firebaseConfig.apiKey) {
+            updateExternalBrechoPieceStatus(siteCfg, cached, "sold").catch(() => {});
+          }
+          if (siteCfg.webhookToken && siteCfg.storeSyncId) {
+            fetch("/api/brecho-site/outbound", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Brecho-Token": siteCfg.webhookToken,
+                "X-Brecho-Store": siteCfg.storeSyncId
+              },
+              body: JSON.stringify({
+                storeId: siteCfg.storeSyncId,
+                updates: [{ externalId: item.externalSiteId, sku: item.sku, name: item.name, status: "sold" }]
+              })
+            }).catch(() => {});
+          }
+        }
+      }
     }
   };
 
@@ -3238,13 +3276,23 @@ ${emitenteNome.trim() ? `Obrigado por sua preferência e confiança! ❤️` : `
                           Cadastre suas peças garimpadas, estime o lucro e lance-as diretamente nas compras dos seus clientes!
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setIsAddingGarimpo(!isAddingGarimpo)}
-                        className="text-[10px] font-black uppercase tracking-widest bg-pink-600 text-white hover:bg-pink-700 px-3 py-1.5 rounded-lg transition-all self-start active:scale-95"
-                      >
-                        {isAddingGarimpo ? "Fechar Formulário ✕" : "+ Garimpar Nova Peça"}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2 self-start">
+                        <button
+                          type="button"
+                          onClick={() => setIsSiteIntegrationOpen(true)}
+                          className="text-[10px] font-black uppercase tracking-widest bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-3.5 py-2 rounded-lg transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer shadow-lg shadow-emerald-500/20"
+                        >
+                          <Globe className="w-3.5 h-3.5" />
+                          <span>🌐 Integrar Site Brechó (Estoque &amp; Baixas)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsAddingGarimpo(!isAddingGarimpo)}
+                          className="text-[10px] font-black uppercase tracking-widest bg-pink-600 text-white hover:bg-pink-700 px-3 py-2 rounded-lg transition-all active:scale-95 cursor-pointer"
+                        >
+                          {isAddingGarimpo ? "Fechar Formulário ✕" : "+ Garimpar Nova Peça"}
+                        </button>
+                      </div>
                     </div>
 
                     <AnimatePresence>
@@ -7363,6 +7411,17 @@ ${emitenteNome.trim() ? `Obrigado por sua preferência e confiança! ❤️` : `
         <span>👗 Orçamento de cálculos - Organização é a alma do negócio!</span>
         <span>Modo Local Ativado ✓</span>
       </div>
+
+      <BrechoSiteIntegrationModal
+        isOpen={isSiteIntegrationOpen}
+        onClose={() => setIsSiteIntegrationOpen(false)}
+        userId={userId}
+        formatCurrency={formatCurrency}
+        showNotification={showNotification}
+        garimpoItems={garimpoItems}
+        onApplyGarimpoSync={(next) => setGarimpoItems(next)}
+        onOpenContabilidade={() => setNotepadMode?.("contabilidade")}
+      />
     </motion.div>
   );
 });

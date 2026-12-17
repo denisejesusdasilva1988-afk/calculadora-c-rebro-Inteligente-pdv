@@ -28,6 +28,7 @@ import {
   Plus,
   PlusCircle,
   Maximize2,
+  Minimize2,
   Minus,
   X,
   Calculator,
@@ -1260,6 +1261,67 @@ export default function App() {
       return true;
     }
   }, []);
+
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
+  const [isIframeBannerDismissed, setIsIframeBannerDismissed] = useState(false);
+
+  useEffect(() => {
+    const syncFullscreenState = () => {
+      const fsEl =
+        document.fullscreenElement ||
+        (document as any).webkitFullscreenElement ||
+        (document as any).mozFullScreenElement ||
+        (document as any).msFullscreenElement;
+      setIsNativeFullscreen(Boolean(fsEl));
+    };
+    document.addEventListener("fullscreenchange", syncFullscreenState);
+    document.addEventListener("webkitfullscreenchange", syncFullscreenState);
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFullscreenState);
+      document.removeEventListener("webkitfullscreenchange", syncFullscreenState);
+    };
+  }, []);
+
+  const handleToggleFullscreen = async () => {
+    const docAny = document as any;
+    const rootAny = document.documentElement as any;
+    const fsEl =
+      document.fullscreenElement ||
+      docAny.webkitFullscreenElement ||
+      docAny.mozFullScreenElement ||
+      docAny.msFullscreenElement;
+
+    if (fsEl) {
+      try {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (docAny.webkitExitFullscreen) docAny.webkitExitFullscreen();
+      } catch {}
+      setIsNativeFullscreen(false);
+      return;
+    }
+
+    try {
+      if (rootAny.requestFullscreen) {
+        await rootAny.requestFullscreen();
+      } else if (rootAny.webkitRequestFullscreen) {
+        await rootAny.webkitRequestFullscreen();
+      } else if (rootAny.mozRequestFullScreen) {
+        await rootAny.mozRequestFullScreen();
+      } else {
+        throw new Error("fullscreen-unsupported");
+      }
+      setIsNativeFullscreen(true);
+      setIsIframeBannerDismissed(true);
+      showNotification("Tela cheia ativada sem sair do app! ✅", "success");
+    } catch {
+      // Fallback sem redirecionar para ais-dev (evita erro 403 do Google applet-auth-bridge)
+      setIsIframeBannerDismissed(true);
+      showNotification(
+        "Seu navegador bloqueou a tela cheia dentro do quadro. Use o 'Link Público ↗' (ou instale o app) sem trocar de conta Google!",
+        "info"
+      );
+    }
+  };
 
   // Detect Device Type
   const deviceType = useMemo(() => {
@@ -8855,33 +8917,49 @@ export default function App() {
       )}
 
       {/* ⚠️ BANNER DE ALERTA PARA DETECÇÃO DE IFRAME / MODOS COMPRESSOS EM CELULAR */}
-      {isIframe && (
-        <div className="w-full bg-gradient-to-r from-amber-950 via-slate-900 to-amber-950 border-b border-amber-500/30 py-3 px-4 text-center z-40">
-          <div className="max-w-xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
+      {isIframe && !isNativeFullscreen && !isIframeBannerDismissed && (
+        <div className="w-full bg-gradient-to-r from-amber-950 via-slate-900 to-amber-950 border-b border-amber-500/30 py-2.5 px-3 sm:px-4 text-center z-40">
+          <div className="max-w-3xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2.5 text-center sm:text-left">
             <div className="flex items-start gap-2 text-left">
               <span className="text-sm shrink-0 mt-0.5">⚠️</span>
               <div>
                 <p className="text-[10px] font-black text-amber-200 uppercase tracking-wider leading-tight">
-                  Problemas para digitar ou editar valores?
+                  Quer usar em Tela Cheia sem erro 403?
                 </p>
                 <p className="text-[9px] font-medium text-slate-300 mt-0.5 leading-snug">
-                  Dentro do visualizador de testes do Google, o teclado e toques do celular podem falhar. Abra o app em <strong>Tela Cheia/Nova Aba</strong> para funcionar perfeitamente!
+                  Clique em <strong>Tela Cheia</strong> abaixo para expandir direto aqui (sem redirecionar para outra aba) ou use o <strong>Link Público</strong>.
                 </p>
               </div>
             </div>
-            <a 
-              href={window.location.href}
-              target="_blank"
-              rel="noopener noreferrer" 
-              className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 text-[10px] font-black uppercase tracking-widest rounded-xl transition-all shadow-md shadow-amber-500/10 shrink-0 whitespace-nowrap cursor-pointer hover:scale-[1.02]"
-              onClick={(e) => {
-                try {
-                  window.open(window.location.href, '_blank');
-                } catch(err) {}
-              }}
-            >
-              Tela Cheia ↗
-            </a>
+            <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-center">
+              <button
+                type="button"
+                onClick={handleToggleFullscreen}
+                className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 text-[10px] font-black uppercase tracking-wider rounded-xl transition-all shadow-md shadow-amber-500/10 whitespace-nowrap cursor-pointer flex items-center gap-1"
+              >
+                <Maximize2 className="w-3 h-3" />
+                <span>Tela Cheia</span>
+              </button>
+              <a
+                href={getPublicShareUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 text-[10px] font-bold uppercase tracking-wider rounded-xl border border-white/10 transition-all whitespace-nowrap cursor-pointer flex items-center gap-1"
+                title="Abrir URL pública compartilhada em nova aba"
+              >
+                <span>Link Público</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+              <button
+                type="button"
+                onClick={() => setIsIframeBannerDismissed(true)}
+                aria-label="Fechar aviso"
+                title="Fechar aviso"
+                className="p-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -8914,6 +8992,14 @@ export default function App() {
                 )}
               </div>
             </div>
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              title={isNativeFullscreen ? "Sair da Tela Cheia" : "Expandir Tela Cheia"}
+              className="min-w-[36px] min-h-[36px] p-2 rounded-xl bg-white/5 hover:bg-white/10 active:scale-95 text-slate-300 hover:text-white border border-white/5 cursor-pointer flex items-center justify-center shrink-0"
+            >
+              {isNativeFullscreen ? <Minimize2 className="w-4 h-4 text-emerald-400" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
           </div>
 
           {/* Navigation Bar with swipe + scroll arrow controls */}
@@ -13030,6 +13116,7 @@ export default function App() {
                       formatCurrency={formatCurrency}
                       monthlyRevenueDefault={excelTotal > 0 ? excelTotal : 18500}
                       showNotification={showNotification}
+                      userId={user?.uid}
                     />
                   ) : notepadMode === "ajuda" ? (
                     <AjudaManual

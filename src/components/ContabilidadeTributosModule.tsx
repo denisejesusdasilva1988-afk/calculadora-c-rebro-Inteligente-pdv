@@ -38,6 +38,7 @@ import {
   shareOrDownloadReceiptPng,
   ThermalCanvasReceiptPayload
 } from "../utils/thermalPrinterHelper";
+import { computeBrechoAccountingSnapshot } from "../utils/brechoSiteSync";
 
 interface ContabilidadeTributosProps {
   key?: React.Key;
@@ -46,6 +47,7 @@ interface ContabilidadeTributosProps {
   monthlyRevenueDefault?: number;
   showNotification?: (msg: string, type?: any) => void;
   initialTab?: "tributos" | "funcionarios" | "tempo_dinheiro" | "bar_doses" | "livro_caixa";
+  userId?: string | null;
 }
 
 export const ContabilidadeTributosModule: React.FC<ContabilidadeTributosProps> = ({
@@ -53,7 +55,8 @@ export const ContabilidadeTributosModule: React.FC<ContabilidadeTributosProps> =
   formatCurrency = (v) => `R$ ${v.toFixed(2).replace(".", ",")}`,
   monthlyRevenueDefault = 0,
   showNotification = (_msg?: string, _type?: any) => {},
-  initialTab = "tributos"
+  initialTab = "tributos",
+  userId
 }) => {
   // Sub-abas do módulo com sincronização em localStorage
   const [activeTab, setActiveTab] = useState<"tributos" | "funcionarios" | "tempo_dinheiro" | "bar_doses" | "livro_caixa">(() => {
@@ -1046,6 +1049,62 @@ export const ContabilidadeTributosModule: React.FC<ContabilidadeTributosProps> =
           </button>
         </div>
       </div>
+
+      {/* RESUMO CONTÁBIL INTEGRADO: SITE BRECHÓ + PDV LOJA FÍSICA */}
+      {(() => {
+        const brechoSnap = computeBrechoAccountingSnapshot(userId);
+        if (brechoSnap.totalPieces === 0 && brechoSnap.monthRevenueTotal === 0) return null;
+        return (
+          <div className="bg-slate-900/95 border border-pink-500/30 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-left shadow-lg">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2.5 py-0.5 bg-pink-500/20 text-pink-300 border border-pink-500/30 rounded-full text-[10px] font-black uppercase tracking-wider">
+                  👗 Brechó Integrado (Site + Balcão PDV)
+                </span>
+                <span className="text-[10px] text-slate-400 font-mono">
+                  Estoque: {brechoSnap.availablePieces} disponíveis ({formatCurrency(brechoSnap.stockRetailValue)})
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                <div>
+                  <span className="text-[9px] uppercase text-slate-400 font-bold block">Faturamento Mês</span>
+                  <span className="text-sm font-black text-white font-mono">{formatCurrency(brechoSnap.monthRevenueTotal)}</span>
+                  <span className="text-[9px] text-slate-400 block">Site: {formatCurrency(brechoSnap.monthRevenueSite)}</span>
+                </div>
+                <div>
+                  <span className="text-[9px] uppercase text-slate-400 font-bold block">Custo Peças (CMV)</span>
+                  <span className="text-sm font-black text-amber-300 font-mono">{formatCurrency(brechoSnap.monthCmv)}</span>
+                </div>
+                <div>
+                  <span className="text-[9px] uppercase text-slate-400 font-bold block">Despesas</span>
+                  <span className="text-sm font-black text-rose-300 font-mono">{formatCurrency(brechoSnap.monthExpenses)}</span>
+                </div>
+                <div>
+                  <span className="text-[9px] uppercase text-slate-400 font-bold block">Lucro Líquido</span>
+                  <span className={`text-sm font-black font-mono ${brechoSnap.monthNetProfit >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                    {formatCurrency(brechoSnap.monthNetProfit)}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const rev = Math.max(0, Number(brechoSnap.monthRevenueTotal.toFixed(2)));
+                setFaturamentoMes(rev);
+                setFaturamento12Meses(rev * 12);
+                setEmpresaCnpjCnae("4781-4/00 - 👗 Brechó / Roupas");
+                setRegime("simples_comercio");
+                localStorage.setItem("pdv_empresa_cnae_cnpj", "4781-4/00 - 👗 Brechó / Roupas");
+                showNotification(`Faturamento real do Brechó (${formatCurrency(rev)}) aplicado na apuração contábil! 👗🏛️`, "success");
+              }}
+              className="min-h-[42px] px-4 py-2 bg-pink-600 hover:bg-pink-500 text-white rounded-xl text-xs font-black uppercase tracking-wider shrink-0 cursor-pointer active:scale-95"
+            >
+              Usar Faturamento Real do Brechó nos Impostos
+            </button>
+          </div>
+        );
+      })()}
 
       {/* ========================================== */}
       {/* ABA 1: TRIBUTOS FEDERAIS & O LEÃO */}

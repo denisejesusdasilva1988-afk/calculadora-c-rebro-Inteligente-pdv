@@ -609,6 +609,16 @@ export function CadastroProdutosModule({
     savePersistedString("pdv_reg_active_tab_v1", activeTab);
   }, [activeTab]);
 
+  // Bulk delete & in-app confirmation modal (never blocked by iframe window.confirm)
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIdsToDelete, setSelectedIdsToDelete] = useState<string[]>([]);
+  const [pendingConfirmAction, setPendingConfirmAction] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
+
   // --- Backup & Stock Protection Helpers ---
   const handleExportStockBackup = () => {
     try {
@@ -798,28 +808,22 @@ export function CadastroProdutosModule({
 
   const handleDeleteCategory = (catToDelete: string) => {
     const count = customProducts.filter(p => p.category === catToDelete).length;
-    const confirmMsg = count > 0 
+    const confirmMsg = count > 0
       ? `A categoria "${catToDelete}" possui ${count} produtos cadastrados. Eles serão movidos para "Outros". Tem certeza que deseja excluir?`
       : `Deseja realmente excluir a categoria "${catToDelete}"?`;
 
-    if (!window.confirm(confirmMsg)) {
-      return;
-    }
-
-    // 1. Update custom categories list
-    const updatedCategories = customCategories.filter(cat => cat !== catToDelete);
-    setCustomCategories(updatedCategories);
-
-    // 2. Set products under this category to "Outros"
-    const updatedProds = customProducts.map(p => {
-      if (p.category === catToDelete) {
-        return { ...p, category: "Outros" };
+    setPendingConfirmAction({
+      title: "Excluir Categoria",
+      message: confirmMsg,
+      confirmLabel: "Excluir Categoria",
+      onConfirm: () => {
+        const updatedCategories = customCategories.filter(cat => cat !== catToDelete);
+        setCustomCategories(updatedCategories);
+        const updatedProds = customProducts.map(p => (p.category === catToDelete ? { ...p, category: "Outros" } : p));
+        onSaveCatalog(updatedProds, productStockData);
+        showNotification(`Categoria "${catToDelete}" excluída. ${count} itens movidos para "Outros". 🏷️`, "info");
       }
-      return p;
     });
-
-    onSaveCatalog(updatedProds, productStockData);
-    showNotification(`Categoria "${catToDelete}" excluída. ${count} itens movidos para "Outros". 🏷️`, "info");
   };
 
   // Rascunho persistido do formulário de cadastro/edição de produtos
@@ -1107,8 +1111,8 @@ export function CadastroProdutosModule({
   ): string => {
     try {
       const canvas = document.createElement("canvas");
-      let width = imageSource instanceof HTMLVideoElement ? imageSource.videoWidth : imageSource.width;
-      let height = imageSource instanceof HTMLVideoElement ? imageSource.videoHeight : imageSource.height;
+      let width = imageSource instanceof HTMLVideoElement ? imageSource.videoWidth : (imageSource.naturalWidth || imageSource.width);
+      let height = imageSource instanceof HTMLVideoElement ? imageSource.videoHeight : (imageSource.naturalHeight || imageSource.height);
 
       if (!width || !height) return "";
 
@@ -1223,22 +1227,65 @@ export function CadastroProdutosModule({
     setCapturedPhotoPreview(null);
   };
 
-  // Process file upload or native phone camera file
+  // Process file upload from phone gallery or file picker
   const handleProcessPhotoFile = (file: File) => {
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        const compressed = compressImageSource(img, 500, 500, 0.82);
-        if (compressed) {
-          setProdImageUrl(compressed);
-          showNotification("Foto do produto carregada e otimizada! 📸✅", "success");
-        }
-      };
-      img.src = e.target?.result as string;
+
+    const processImageElement = (img: HTMLImageElement, fallbackDataUrl?: string) => {
+      const compressed = compressImageSource(img, 500, 500, 0.82);
+      if (compressed) {
+        setProdImageUrl(compressed);
+        showNotification("Foto da galeria carregada com sucesso! 📸✅", "success");
+      } else if (fallbackDataUrl) {
+        setProdImageUrl(fallbackDataUrl);
+        showNotification("Foto carregada com sucesso! 📸✅", "success");
+      } else {
+        showNotification("Não foi possível processar esta foto. Tente outra imagem (JPG/PNG/WEBP).", "error");
+      }
     };
-    reader.readAsDataURL(file);
+
+    const readViaFileReader = () => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const dataUrl = typeof e.target?.result === "string" ? e.target.result : "";
+        if (!dataUrl) {
+          showNotification("Arquivo de foto vazio ou inválido.", "error");
+          return;
+        }
+        const img = new Image();
+        img.onload = () => processImageElement(img, file.size < 450 * 1024 ? dataUrl : undefined);
+        img.onerror = () => {
+          showNotification("Formato de imagem não suportado pelo navegador. Tente JPG ou PNG.", "error");
+        };
+        img.src = dataUrl;
+      };
+      reader.onerror = () => {
+        showNotification("Não foi possível ler o arquivo da galeria. Verifique as permissões do aparelho.", "error");
+      };
+      reader.readAsDataURL(file);
+    };
+
+    try {
+      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        const objectUrl = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          try {
+            processImageElement(img);
+          } finally {
+            URL.revokeObjectURL(objectUrl);
+          }
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(objectUrl);
+          readViaFileReader();
+        };
+        img.src = objectUrl;
+        return;
+      }
+    } catch {}
+
+    readViaFileReader();
   };
 
   // Cleanup active camera on unmount
@@ -2038,22 +2085,75 @@ export function CadastroProdutosModule({
     }
   };
 
-  // Delete product
+  // Delete single product (uses in-app modal instead of blocked window.confirm)
   const handleDelete = (id: string, name: string) => {
-    if (confirm(`Tem certeza que deseja excluir o item "${name}" do catálogo do PDV?`)) {
-      const nextProds = customProducts.filter(p => p.id !== id);
-      const nextStock = { ...productStockData };
-      delete nextStock[id];
+    setPendingConfirmAction({
+      title: "Excluir Produto do Catálogo",
+      message: `Tem certeza que deseja excluir "${name}" do seu estoque e catálogo?`,
+      confirmLabel: "Sim, Excluir",
+      onConfirm: () => {
+        const nextProds = customProducts.filter(p => p.id !== id);
+        const nextStock = { ...productStockData };
+        delete nextStock[id];
 
-      onSaveCatalog(nextProds, nextStock);
-      try {
-        setScopedItem("pdv_custom_products", JSON.stringify(nextProds), userId);
-        setScopedItem("pdv_product_stock_data", JSON.stringify(nextStock), userId);
-      } catch (err) {
-        console.warn("Erro ao salvar após exclusão:", err);
+        onSaveCatalog(nextProds, nextStock);
+        try {
+          setScopedItem("pdv_custom_products", JSON.stringify(nextProds), userId);
+          setScopedItem("pdv_product_stock_data", JSON.stringify(nextStock), userId);
+        } catch (err) {
+          console.warn("Erro ao salvar após exclusão:", err);
+        }
+        setSelectedIdsToDelete(prev => prev.filter(x => x !== id));
+        showNotification(`"${name}" foi removido do catálogo e estoque. 🗑️`, "info");
       }
-      showNotification(`"${name}" foi removido do catálogo.`, "info");
-    }
+    });
+  };
+
+  const handleBulkDeleteSelected = () => {
+    if (selectedIdsToDelete.length === 0) return;
+    const idSet = new Set(selectedIdsToDelete);
+    setPendingConfirmAction({
+      title: `Excluir ${selectedIdsToDelete.length} Item(ns)`,
+      message: `Confirma a exclusão definitiva de ${selectedIdsToDelete.length} produto(s) selecionado(s) deste estoque?`,
+      confirmLabel: `Excluir ${selectedIdsToDelete.length} Itens`,
+      onConfirm: () => {
+        const nextProds = customProducts.filter(p => !idSet.has(p.id));
+        const nextStock = { ...productStockData };
+        selectedIdsToDelete.forEach(id => delete nextStock[id]);
+        onSaveCatalog(nextProds, nextStock);
+        try {
+          setScopedItem("pdv_custom_products", JSON.stringify(nextProds), userId);
+          setScopedItem("pdv_product_stock_data", JSON.stringify(nextStock), userId);
+        } catch {}
+        showNotification(`${selectedIdsToDelete.length} produto(s) excluído(s) com sucesso! 🗑️✅`, "success");
+        setSelectedIdsToDelete([]);
+        setSelectionMode(false);
+      }
+    });
+  };
+
+  const handleClearAllNicheProducts = () => {
+    const nicheProds = customProducts.filter(p => p.niche === selectedNiche);
+    if (nicheProds.length === 0) return;
+    const nicheIdSet = new Set(nicheProds.map(p => p.id));
+    setPendingConfirmAction({
+      title: "Zerar Lista de Produtos Deste Segmento",
+      message: `Isso vai excluir todos os ${nicheProds.length} produto(s) cadastrados em "${selectedNiche.replace("_", " ").toUpperCase()}" para você começar o estoque do zero. Deseja continuar?`,
+      confirmLabel: `Excluir Todos (${nicheProds.length})`,
+      onConfirm: () => {
+        const nextProds = customProducts.filter(p => !nicheIdSet.has(p.id));
+        const nextStock = { ...productStockData };
+        nicheProds.forEach(p => delete nextStock[p.id]);
+        onSaveCatalog(nextProds, nextStock);
+        try {
+          setScopedItem("pdv_custom_products", JSON.stringify(nextProds), userId);
+          setScopedItem("pdv_product_stock_data", JSON.stringify(nextStock), userId);
+        } catch {}
+        setSelectedIdsToDelete([]);
+        setSelectionMode(false);
+        showNotification(`Catálogo zerado! Todos os ${nicheProds.length} itens foram removidos. 🧹✅`, "success");
+      }
+    });
   };
 
   // Click on Edit item
@@ -2550,7 +2650,63 @@ export function CadastroProdutosModule({
             </div>
           </div>
 
-          {/* DATATABLE OF CADASTROS */}
+          {/* BULK DELETE & CLEAR BAR (VISIBLE ON ALL SCREENS) */}
+          {stats.totalItems > 0 && (
+            <div className="bg-slate-950 border border-white/10 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectionMode(prev => !prev);
+                    setSelectedIdsToDelete([]);
+                  }}
+                  className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider cursor-pointer transition-all flex items-center gap-1.5 ${
+                    selectionMode
+                      ? "bg-sky-600 text-white"
+                      : "bg-slate-900 hover:bg-slate-800 text-slate-200 border border-white/10"
+                  }`}
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span>{selectionMode ? "Cancelar Seleção" : "Selecionar Vários para Excluir"}</span>
+                </button>
+                {selectionMode && filteredProducts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedIdsToDelete.length === filteredProducts.length) {
+                        setSelectedIdsToDelete([]);
+                      } else {
+                        setSelectedIdsToDelete(filteredProducts.map(p => p.id));
+                      }
+                    }}
+                    className="px-3 py-2 rounded-xl text-[10px] font-bold uppercase bg-slate-900 hover:bg-slate-800 text-sky-300 border border-sky-500/30 cursor-pointer"
+                  >
+                    {selectedIdsToDelete.length === filteredProducts.length ? "Desmarcar Todos" : `Marcar Todos (${filteredProducts.length})`}
+                  </button>
+                )}
+                {selectionMode && selectedIdsToDelete.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleBulkDeleteSelected}
+                    className="px-3.5 py-2 rounded-xl text-[10px] font-black uppercase bg-rose-600 hover:bg-rose-500 text-white cursor-pointer flex items-center gap-1.5 shadow-lg"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Excluir Marcados ({selectedIdsToDelete.length})</span>
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={handleClearAllNicheProducts}
+                className="px-3 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider bg-rose-500/15 hover:bg-rose-500 hover:text-white text-rose-300 border border-rose-500/30 cursor-pointer transition-all flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Zerar Toda a Lista ({stats.totalItems})</span>
+              </button>
+            </div>
+          )}
+
+          {/* DATATABLE / MOBILE CARDS OF CADASTROS */}
           <div className="bg-slate-950 border border-white/5 rounded-2xl overflow-hidden shadow-2xl">
             {filteredProducts.length === 0 ? (
               <div className="p-12 text-center space-y-4">
@@ -2573,10 +2729,86 @@ export function CadastroProdutosModule({
                 </button>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+              {/* MOBILE CARDS VIEW (Actions & Delete 100% visible without horizontal scroll) */}
+              <div className="md:hidden divide-y divide-white/10">
+                {filteredProducts.map((product) => {
+                  const stockInfo = productStockData[product.id];
+                  const isChecked = selectedIdsToDelete.includes(product.id);
+                  return (
+                    <div key={`mob_${product.id}`} className="p-3.5 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {selectionMode && (
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() =>
+                                setSelectedIdsToDelete(prev =>
+                                  prev.includes(product.id) ? prev.filter(x => x !== product.id) : [...prev, product.id]
+                                )
+                              }
+                              className="w-5 h-5 accent-rose-500 shrink-0"
+                            />
+                          )}
+                          {product.imageUrl && (product.imageUrl.startsWith("data:image") || product.imageUrl.startsWith("http")) ? (
+                            <img src={product.imageUrl} alt={product.name} className="w-11 h-11 rounded-xl object-cover border border-white/10 shrink-0" />
+                          ) : (
+                            <div className="w-11 h-11 rounded-xl bg-slate-900 border border-white/10 flex items-center justify-center text-xl shrink-0">
+                              {product.imageUrl || "🛍️"}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="font-black text-white text-xs uppercase truncate">{product.name}</p>
+                            <p className="text-[10px] text-slate-400">
+                              {product.category || "Outros"} {product.size ? `• Tam ${product.size}` : ""}
+                            </p>
+                            <div className="flex items-center gap-2 mt-0.5">
+                              <span className="font-mono font-black text-emerald-400 text-xs">{formatCurrency(product.price)}</span>
+                              {!product.isService && (
+                                <span className="text-[10px] font-mono text-slate-300 bg-slate-900 px-1.5 py-0.5 rounded">
+                                  Estoque: {stockInfo?.stockQty ?? 0} un
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(product.id, product.name)}
+                          className="p-2.5 bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white rounded-xl cursor-pointer shrink-0 active:scale-95"
+                          title="Excluir Cadastro"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEdit(product)}
+                          className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-sky-400 rounded-lg text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" /> Editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDuplicateProduct(product)}
+                          className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-emerald-400 rounded-lg text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
+                        >
+                          <Copy className="w-3.5 h-3.5" /> Duplicar
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* DESKTOP TABLE VIEW */}
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-white/5 bg-slate-900/60 text-[9.5px] font-black uppercase text-slate-400 tracking-wider">
+                      {selectionMode && <th className="py-3.5 px-3 w-8">Sel.</th>}
                       <th className="py-3.5 px-4 w-12">Ícone</th>
                       <th className="py-3.5 px-4">Nome do Cadastro</th>
                       <th className="py-3.5 px-4">Sessão / Categoria</th>
@@ -2604,6 +2836,20 @@ export function CadastroProdutosModule({
 
                       return (
                         <tr key={product.id} className="hover:bg-white/[0.02] transition-colors group">
+                          {selectionMode && (
+                            <td className="py-3 px-3 text-center">
+                              <input
+                                type="checkbox"
+                                checked={selectedIdsToDelete.includes(product.id)}
+                                onChange={() =>
+                                  setSelectedIdsToDelete(prev =>
+                                    prev.includes(product.id) ? prev.filter(x => x !== product.id) : [...prev, product.id]
+                                  )
+                                }
+                                className="w-4 h-4 accent-rose-500 cursor-pointer"
+                              />
+                            </td>
+                          )}
                           <td className="py-3 px-4 text-center">
                             {product.imageUrl && (product.imageUrl.startsWith("data:image") || product.imageUrl.startsWith("http")) ? (
                               <div className="w-10 h-10 rounded-xl overflow-hidden border border-white/10 mx-auto shadow-sm bg-slate-900 shrink-0">
@@ -2780,6 +3026,7 @@ export function CadastroProdutosModule({
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </div>
         </div>
@@ -4229,27 +4476,27 @@ export function CadastroProdutosModule({
                         <span>Tirar Foto com a Câmera 📸</span>
                       </button>
 
-                      {/* Button 2: Native Phone Camera / Gallery input */}
+                      {/* Button 2: Gallery / Photo Picker (without capture attribute so Android opens Gallery) */}
                       <input
                         type="file"
                         accept="image/*"
-                        capture="environment"
                         ref={fileInputRef}
                         onChange={(e) => {
                           const file = e.target.files?.[0];
                           if (file) handleProcessPhotoFile(file);
                           e.target.value = "";
                         }}
-                        className="hidden"
-                        id="reg-prod-camera-input"
+                        className="sr-only"
+                        id="reg-prod-gallery-input"
                       />
-                      <label
-                        htmlFor="reg-prod-camera-input"
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
                         className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-750 text-slate-200 border border-white/10 hover:border-sky-400/40 rounded-xl text-[10.5px] font-bold uppercase tracking-wider flex items-center gap-2 cursor-pointer transition-all active:scale-95 shadow-sm"
                       >
                         <Upload className="w-4 h-4 text-sky-400" />
-                        <span>Câmera do Celular / Galeria 📱</span>
-                      </label>
+                        <span>Enviar da Galeria 🖼️</span>
+                      </button>
 
                       {/* Button 3: Toggle Emoji Picker */}
                       <button
@@ -5081,6 +5328,48 @@ export function CadastroProdutosModule({
             onClick={(e) => e.stopPropagation()}
             className="max-h-[82vh] max-w-full object-contain rounded-2xl"
           />
+        </div>
+      )}
+
+      {pendingConfirmAction && (
+        <div
+          className="fixed inset-0 z-[700] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPendingConfirmAction(null)}
+        >
+          <div
+            className="bg-slate-900 border border-rose-500/35 rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl text-left"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-2xl bg-rose-500/20 text-rose-400 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="text-sm font-black uppercase text-white">{pendingConfirmAction.title}</h4>
+                <p className="text-xs text-slate-300 mt-1 leading-relaxed">{pendingConfirmAction.message}</p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingConfirmAction(null)}
+                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs uppercase cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = pendingConfirmAction.onConfirm;
+                  setPendingConfirmAction(null);
+                  fn();
+                }}
+                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs uppercase cursor-pointer"
+              >
+                {pendingConfirmAction.confirmLabel}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

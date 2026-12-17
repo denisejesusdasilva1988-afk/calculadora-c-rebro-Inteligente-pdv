@@ -111,7 +111,8 @@ import {
   BookOpen,
   Focus,
   ZoomIn,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Globe
 } from "lucide-react";
 import { jsPDF } from "jspdf";
 import { doc, getDoc, setDoc, serverTimestamp, collection, addDoc, getDocs, query, where, limit, onSnapshot } from "firebase/firestore";
@@ -140,6 +141,13 @@ import { PDVPrinterConfigView } from "./PDVPrinterConfigView";
 import { TechRecyclingTradeCalculator } from "./pricing/TechRecyclingTradeCalculator";
 import { GlassBarcodeScannerCart, PdvSyncedFinancialEvent } from "./pricing/GlassBarcodeScannerCart";
 import { PDVQuickRetailMode } from "./PDVQuickRetailMode";
+import { BrechoSiteIntegrationModal } from "./BrechoSiteIntegrationModal";
+import {
+  loadBrechoSiteConfig,
+  loadSyncedSitePieces,
+  saveSyncedSitePieces,
+  updateExternalBrechoPieceStatus
+} from "../utils/brechoSiteSync";
 import { computeGlassCatalogSummary, formatWeightKgDetailed } from "../utils/scrapHardwareHelper";
 import { computeFerroVelhoPdvOverview } from "../utils/scrapReportsHelper";
 import { readLocalGlassCatalog } from "../utils/glassYardCloudSync";
@@ -557,6 +565,9 @@ export interface PDVTransaction {
   fiadoFeePercent?: number;
   fiadoFeeAmount?: number;
   lateInterestPercent?: number;
+  nicheTag?: string;
+  source?: string;
+  externalSiteId?: string;
 }
 
 export interface CustomProduct {
@@ -586,6 +597,8 @@ export interface CustomProduct {
   isConsignado?: boolean;
   consignorName?: string;
   consignorFeePercent?: number;
+  externalSiteId?: string;
+  siteSyncedAt?: string;
 }
 
 export interface CartItem {
@@ -1502,6 +1515,7 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
 
   const [activeReturnTransaction, setActiveReturnTransaction] = useState<PDVTransaction | null>(null);
   const [isReturnModalOpen, setIsReturnModalOpen] = useState<boolean>(false);
+  const [isBrechoSiteIntegrationOpen, setIsBrechoSiteIntegrationOpen] = useState<boolean>(false);
 
   // --- PDV Operational Modes ---
   // "venda" index = Interactive POS Catalog / Cart
@@ -2186,14 +2200,15 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
   const [editClientName, setEditClientName] = useState("");
   
   // --- Product Customization State & Overrides ---
-  const [productOverrides, setProductOverrides] = useState<Record<string, { name: string; price: number }>>(() => {
+  const [productOverrides, setProductOverrides] = useState<Record<string, { name: string; price: number; deleted?: boolean }>>(() => {
     try {
-      const saved = localStorage.getItem("pdv_product_overrides");
+      const saved = getScopedItem("pdv_product_overrides", userId) || localStorage.getItem("pdv_product_overrides");
       return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
     }
   });
+  const [showExamplesForNiche, setShowExamplesForNiche] = useState<Record<string, boolean>>({});
 
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [editProductName, setEditProductName] = useState("");
@@ -4461,15 +4476,16 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
     secActive = securityActive,
     isRegisterOpen = isCashRegisterOpen,
     staff = staffPins,
-    perms = pdvPermissions
+    perms = pdvPermissions,
+    allowEmptyProds = false
   ) => {
     setScopedItem("pdv_transactions", JSON.stringify(txs), userId);
     setScopedItem("pdv_initial_cash", cash.toString(), userId);
 
     // CRITICAL PROTECTION FOR REGISTERED PRODUCTS & STOCK:
-    // Never wipe out non-empty saved products with empty defaults!
+    // Never wipe out non-empty saved products with empty defaults unless explicitly deleted!
     let finalProdsToSave = prods;
-    if (prods.length === 0) {
+    if (prods.length === 0 && !allowEmptyProds) {
       try {
         const existingRaw = getScopedItem("pdv_custom_products", userId);
         if (existingRaw) {
@@ -4481,7 +4497,7 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
       } catch {}
     }
     setScopedItem("pdv_custom_products", JSON.stringify(finalProdsToSave), userId);
-    if (finalProdsToSave.length > 0) {
+    if (finalProdsToSave.length > 0 || allowEmptyProds) {
       try {
         localStorage.setItem(`pdv_products_backup_${userId || "guest"}`, JSON.stringify(finalProdsToSave));
         localStorage.setItem("pdv_products_master_backup", JSON.stringify(finalProdsToSave));
@@ -4493,7 +4509,7 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
     setScopedItem("pdv_custom_niches", JSON.stringify(cniches), userId);
 
     let finalStockToSave = stock;
-    if (Object.keys(stock).length === 0) {
+    if (Object.keys(stock).length === 0 && !allowEmptyProds) {
       try {
         const existingStockRaw = getScopedItem("pdv_product_stock_data", userId);
         if (existingStockRaw) {
@@ -4505,7 +4521,7 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
       } catch {}
     }
     setScopedItem("pdv_product_stock_data", JSON.stringify(finalStockToSave), userId);
-    if (Object.keys(finalStockToSave).length > 0) {
+    if (Object.keys(finalStockToSave).length > 0 || allowEmptyProds) {
       try {
         localStorage.setItem(`pdv_stock_backup_${userId || "guest"}`, JSON.stringify(finalStockToSave));
         localStorage.setItem("pdv_stock_master_backup", JSON.stringify(finalStockToSave));
@@ -4589,9 +4605,9 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
             const localSavedProds: CustomProduct[] = (() => {
               try {
                 const s = getScopedItem("pdv_custom_products", userId);
-                if (s) {
+                if (s !== null) {
                   const parsed = JSON.parse(s);
-                  if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+                  if (Array.isArray(parsed)) return parsed;
                 }
                 const b = localStorage.getItem(`pdv_products_backup_${userId}`) || localStorage.getItem("pdv_products_master_backup");
                 if (b) {
@@ -4780,14 +4796,15 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
     updatedReconciliations = reconciliationLogs,
     isRegisterOpen = isCashRegisterOpen,
     staff = staffPins,
-    perms = pdvPermissions
+    perms = pdvPermissions,
+    allowEmptyProds = false
   ) => {
     const auth = getAuth();
     const isAuthActive = Boolean(auth?.currentUser && auth.currentUser.uid === userId);
     if (!isLoggedIn || !userId || userId === "guest_visitor" || !db || !isAuthActive) return;
 
     let prodsToPush = updatedProds;
-    if (prodsToPush.length === 0) {
+    if (prodsToPush.length === 0 && !allowEmptyProds) {
       try {
         const saved = getScopedItem("pdv_custom_products", userId);
         if (saved) {
@@ -6700,6 +6717,83 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
     saveToLocalStorage(nextTxs, initialCash, customProducts, selectedNiche, productOverrides, customNiches, updatedStock);
     pushToCloud(nextTxs, initialCash, customProducts, productOverrides, customNiches, updatedStock);
 
+    // Automatically push sold status to connected Brechó Website & sync local Garimpo items
+    try {
+      const siteCfg = loadBrechoSiteConfig(userId);
+      const cachedPieces = loadSyncedSitePieces(userId);
+      const soldUpdatesForSite: Array<{ externalId?: string; sku?: string; name: string; status: "sold" }> = [];
+      const soldExtIds = new Set<string>();
+      const soldNames = new Set<string>();
+
+      cart.forEach(item => {
+        const matchedProd = item.productId
+          ? activeProductsList.find(p => p.id === item.productId)
+          : activeProductsList.find(p => p.name.toUpperCase() === item.name.toUpperCase());
+        const extId = (matchedProd as any)?.externalSiteId;
+        const isBrechoItem = matchedProd?.niche === "brecho" || item.isSinglePiece || selectedNiche === "brecho";
+        if (isBrechoItem) {
+          soldNames.add(item.name.toLowerCase().trim());
+          if (extId) {
+            soldExtIds.add(extId);
+            soldUpdatesForSite.push({ externalId: extId, sku: item.quickCode, name: item.name, status: "sold" });
+          } else {
+            const cachedMatch = cachedPieces.find(cp => cp.name.toLowerCase().trim() === item.name.toLowerCase().trim());
+            if (cachedMatch) {
+              soldExtIds.add(cachedMatch.externalId);
+              soldUpdatesForSite.push({ externalId: cachedMatch.externalId, sku: cachedMatch.sku, name: cachedMatch.name, status: "sold" });
+            }
+          }
+        }
+      });
+
+      if (soldNames.size > 0 || soldExtIds.size > 0) {
+        // Update local Brechó garimpo & site piece cache immediately
+        const gKey = userId ? `brecho_garimpo_user_${userId}` : "brecho_garimpo_guest";
+        const gRaw = localStorage.getItem(gKey);
+        if (gRaw) {
+          const gArr = JSON.parse(gRaw);
+          if (Array.isArray(gArr)) {
+            const nextG = gArr.map((g: any) =>
+              (g.externalSiteId && soldExtIds.has(g.externalSiteId)) || soldNames.has(String(g.name || "").toLowerCase().trim())
+                ? { ...g, status: "sold" }
+                : g
+            );
+            localStorage.setItem(gKey, JSON.stringify(nextG));
+          }
+        }
+        if (cachedPieces.length > 0) {
+          const nextCached = cachedPieces.map(cp =>
+            soldExtIds.has(cp.externalId) || soldNames.has(cp.name.toLowerCase().trim())
+              ? { ...cp, status: "sold" as const, soldAt: new Date().toISOString() }
+              : cp
+          );
+          saveSyncedSitePieces(nextCached, userId);
+        }
+
+        if (siteCfg.autoMarkSoldOnSite && soldUpdatesForSite.length > 0) {
+          if (siteCfg.firebaseConfig.projectId && siteCfg.firebaseConfig.apiKey) {
+            soldUpdatesForSite.forEach(u => {
+              const targetPiece = cachedPieces.find(cp => cp.externalId === u.externalId);
+              if (targetPiece) {
+                updateExternalBrechoPieceStatus(siteCfg, targetPiece, "sold").catch(() => {});
+              }
+            });
+          }
+          if (siteCfg.webhookToken && siteCfg.storeSyncId) {
+            fetch("/api/brecho-site/outbound", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Brecho-Token": siteCfg.webhookToken,
+                "X-Brecho-Store": siteCfg.storeSyncId
+              },
+              body: JSON.stringify({ storeId: siteCfg.storeSyncId, updates: soldUpdatesForSite })
+            }).catch(() => {});
+          }
+        }
+      }
+    } catch {}
+
     // Reset Cart and form states for the active cart slot
     setCart([]);
     setDiscountPercent(0);
@@ -7002,14 +7096,156 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
     }, "add_product");
   };
 
-  // --- Delete Custom Product ---
-  const handleDeleteProduct = (id: string, name: string) => {
-    executeSecureAction("Remover Produto do Catálogo", () => {
+  // --- Delete Custom OR Default Example Product ---
+  const handleDeleteProduct = (id: string, name: string, isCustomItem?: boolean) => {
+    executeSecureAction("Remover Produto do Catálogo e Estoque", () => {
+      const isDefaultExample = id.startsWith("def_") && !isCustomItem;
+      const nextStock = { ...productStockData };
+      if (nextStock[id]) {
+        delete nextStock[id];
+      }
+
+      if (isDefaultExample) {
+        const updatedOverrides = {
+          ...productOverrides,
+          [id]: { name, price: 0, deleted: true }
+        };
+        setProductOverrides(updatedOverrides);
+        setProductStockData(nextStock);
+        saveToLocalStorage(
+          transactions,
+          initialCash,
+          customProducts,
+          selectedNiche,
+          updatedOverrides,
+          customNiches,
+          nextStock,
+          ownerPin,
+          securityActive,
+          isCashRegisterOpen,
+          staffPins,
+          pdvPermissions,
+          true
+        );
+        pushToCloud(
+          transactions,
+          initialCash,
+          customProducts,
+          updatedOverrides,
+          customNiches,
+          nextStock,
+          ownerPin,
+          securityActive,
+          reconciliationLogs,
+          isCashRegisterOpen,
+          staffPins,
+          pdvPermissions,
+          true
+        );
+        showNotification(`Exemplo "${name}" removido do seu estoque e catálogo! 🗑️`, "info");
+        return;
+      }
+
       const nextProds = customProducts.filter(p => p.id !== id);
       setCustomProducts(nextProds);
-      saveToLocalStorage(transactions, initialCash, nextProds, selectedNiche);
-      pushToCloud(transactions, initialCash, nextProds);
-      showNotification(`Item "${name}" excluído do catálogo.`, "info");
+      setProductStockData(nextStock);
+      saveToLocalStorage(
+        transactions,
+        initialCash,
+        nextProds,
+        selectedNiche,
+        productOverrides,
+        customNiches,
+        nextStock,
+        ownerPin,
+        securityActive,
+        isCashRegisterOpen,
+        staffPins,
+        pdvPermissions,
+        true
+      );
+      pushToCloud(
+        transactions,
+        initialCash,
+        nextProds,
+        productOverrides,
+        customNiches,
+        nextStock,
+        ownerPin,
+        securityActive,
+        reconciliationLogs,
+        isCashRegisterOpen,
+        staffPins,
+        pdvPermissions,
+        true
+      );
+      showNotification(`Item "${name}" excluído do catálogo e estoque.`, "info");
+    }, "remove_product");
+  };
+
+  // --- Clear ALL Built-in Example Products for current niche in 1 tap ---
+  const handleClearDefaultExampleProducts = () => {
+    const defaults = defaultProductsByNiche[selectedNiche] || [];
+    if (defaults.length === 0) return;
+
+    executeSecureAction("Excluir Todos os Itens de Exemplo", () => {
+      const updatedOverrides = { ...productOverrides };
+      const nextStock = { ...productStockData };
+      let removedCount = 0;
+
+      defaults.forEach((p, idx) => {
+        const id = `def_${selectedNiche}_${idx}`;
+        if (!updatedOverrides[id]?.deleted) {
+          updatedOverrides[id] = { name: p.name, price: p.price, deleted: true };
+          removedCount++;
+        }
+        if (nextStock[id]) {
+          delete nextStock[id];
+        }
+      });
+
+      if (removedCount === 0) {
+        showNotification("Os itens de exemplo já foram removidos deste segmento.", "info");
+        return;
+      }
+
+      setShowExamplesForNiche(prev => ({ ...prev, [selectedNiche]: false }));
+      setProductOverrides(updatedOverrides);
+      setProductStockData(nextStock);
+      saveToLocalStorage(
+        transactions,
+        initialCash,
+        customProducts,
+        selectedNiche,
+        updatedOverrides,
+        customNiches,
+        nextStock,
+        ownerPin,
+        securityActive,
+        isCashRegisterOpen,
+        staffPins,
+        pdvPermissions,
+        true
+      );
+      pushToCloud(
+        transactions,
+        initialCash,
+        customProducts,
+        updatedOverrides,
+        customNiches,
+        nextStock,
+        ownerPin,
+        securityActive,
+        reconciliationLogs,
+        isCashRegisterOpen,
+        staffPins,
+        pdvPermissions,
+        true
+      );
+      showNotification(
+        `${removedCount} item(ns) de exemplo excluído(s)! Agora seu catálogo/estoque tem só os seus produtos. 🧹✅`,
+        "success"
+      );
     }, "remove_product");
   };
 
@@ -7819,35 +8055,44 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
     });
   }, [transactions, searchQuery, filterType, filterMethod, filterCategory, showAllHistory]);
 
-  // --- Base catalog items (Optimized: only recomputes when catalog or niche changes, NOT on every keystroke) ---
+  // --- Base catalog items (Optimized: no fake examples unless user opted in or already edited/stocked them) ---
   const baseAllProducts = useMemo(() => {
-    const defaults = (defaultProductsByNiche[selectedNiche] || []).map((p, idx) => {
-      const id = `def_${selectedNiche}_${idx}`;
-      const override = productOverrides[id];
-      const finalName = override ? override.name : p.name;
-      const finalPrice = override ? override.price : p.price;
-      const category = getDefaultCategoryForProduct(finalName, selectedNiche);
-      
-      // Assign mock EAN barcodes to default products for easier testing/manual typing
-      let barcode = "";
-      if (finalName.toLowerCase().includes("refrigerante")) {
-        barcode = "7891000100101";
-      } else if (finalName.toLowerCase().includes("cerveja") || finalName.toLowerCase().includes("chopp")) {
-        barcode = "7892000200202";
-      } else if (finalName.toLowerCase().includes("água")) {
-        barcode = "7893000300303";
-      }
+    const defaults = (defaultProductsByNiche[selectedNiche] || [])
+      .map((p, idx) => {
+        const id = `def_${selectedNiche}_${idx}`;
+        const override = productOverrides[id];
+        const stockInfo = productStockData[id];
+        const isKeptByUser =
+          Boolean(showExamplesForNiche[selectedNiche]) ||
+          Boolean(override) ||
+          (stockInfo?.stockQty || 0) > 0 ||
+          (stockInfo?.salesCount || 0) > 0;
+        if (override?.deleted || !isKeptByUser) return null;
+        const finalName = override ? override.name : p.name;
+        const finalPrice = override ? override.price : p.price;
+        const category = getDefaultCategoryForProduct(finalName, selectedNiche);
+        
+        // Assign mock EAN barcodes to default products for easier testing/manual typing
+        let barcode = "";
+        if (finalName.toLowerCase().includes("refrigerante")) {
+          barcode = "7891000100101";
+        } else if (finalName.toLowerCase().includes("cerveja") || finalName.toLowerCase().includes("chopp")) {
+          barcode = "7892000200202";
+        } else if (finalName.toLowerCase().includes("água")) {
+          barcode = "7893000300303";
+        }
 
-      return {
-        id,
-        name: finalName,
-        price: finalPrice,
-        isCustom: false,
-        isOverridden: !!override,
-        category,
-        barcode
-      };
-    });
+        return {
+          id,
+          name: finalName,
+          price: finalPrice,
+          isCustom: false,
+          isOverridden: !!override,
+          category,
+          barcode
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
     
     // Produtos customizados cadastrados pelo lojista (ficam estritamente separados por nicho)
     const customs = customProducts
@@ -7880,7 +8125,7 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
     });
 
     return { defaults, customs, all: [...customs, ...defaults] };
-  }, [selectedNiche, customProducts, productOverrides]);
+  }, [selectedNiche, customProducts, productOverrides, productStockData, showExamplesForNiche]);
 
   // --- Active catalogue items (Instant filtering & zero lag) ---
   const activeProductsList = useMemo(() => {
@@ -9564,22 +9809,46 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
   }, [customNiches]);
 
   // --- all niche products unfiltered by category ---
-  const allNicheProducts = useMemo(() => {
-    const defaults = (defaultProductsByNiche[selectedNiche] || []).map((p, idx) => {
+  const visibleDefaultExampleCount = useMemo(() => {
+    const defaults = defaultProductsByNiche[selectedNiche] || [];
+    return defaults.filter((_, idx) => {
       const id = `def_${selectedNiche}_${idx}`;
       const override = productOverrides[id];
-      const finalName = override ? override.name : p.name;
-      const finalPrice = override ? override.price : p.price;
-      const category = getDefaultCategoryForProduct(finalName, selectedNiche);
-      return {
-        id,
-        name: finalName,
-        price: finalPrice,
-        isCustom: false,
-        isOverridden: !!override,
-        category
-      };
-    });
+      const stockInfo = productStockData[id];
+      const isKeptByUser =
+        Boolean(showExamplesForNiche[selectedNiche]) ||
+        Boolean(override) ||
+        (stockInfo?.stockQty || 0) > 0 ||
+        (stockInfo?.salesCount || 0) > 0;
+      return !override?.deleted && isKeptByUser;
+    }).length;
+  }, [selectedNiche, productOverrides, productStockData, showExamplesForNiche]);
+
+  const allNicheProducts = useMemo(() => {
+    const defaults = (defaultProductsByNiche[selectedNiche] || [])
+      .map((p, idx) => {
+        const id = `def_${selectedNiche}_${idx}`;
+        const override = productOverrides[id];
+        const stockInfo = productStockData[id];
+        const isKeptByUser =
+          Boolean(showExamplesForNiche[selectedNiche]) ||
+          Boolean(override) ||
+          (stockInfo?.stockQty || 0) > 0 ||
+          (stockInfo?.salesCount || 0) > 0;
+        if (override?.deleted || !isKeptByUser) return null;
+        const finalName = override ? override.name : p.name;
+        const finalPrice = override ? override.price : p.price;
+        const category = getDefaultCategoryForProduct(finalName, selectedNiche);
+        return {
+          id,
+          name: finalName,
+          price: finalPrice,
+          isCustom: false,
+          isOverridden: !!override,
+          category
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
     
     const customs = customProducts.filter(p => p.niche === selectedNiche).map(p => {
       const id = p.id;
@@ -9597,7 +9866,7 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
       };
     });
     return [...defaults, ...customs];
-  }, [selectedNiche, customProducts, productOverrides]);
+  }, [selectedNiche, customProducts, productOverrides, productStockData, showExamplesForNiche]);
 
   // Handle Quick Refill Submit
   const handleQuickRefillSubmit = (productId: string, qtyToAdd: number, unitCost: number, registerExpense: boolean) => {
@@ -12682,24 +12951,37 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
               </p>
             </div>
             
-            <button
-              type="button"
-              onClick={handleTriggerAiStockCoaching}
-              disabled={isAiAnalyzing}
-              className="px-4 py-2 bg-gradient-to-r from-cyan-500 to-indigo-500 hover:from-cyan-400 hover:to-indigo-400 text-slate-950 font-black text-[9.5px] uppercase tracking-wider rounded-xl transition-all shadow-lg shadow-cyan-500/10 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 shrink-0"
-            >
-              {isAiAnalyzing ? (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  Analisando Estoque...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Mentoria por IA do Cérebro
-                </>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {visibleDefaultExampleCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearDefaultExampleProducts}
+                  className="px-3.5 py-2 bg-rose-500/15 hover:bg-rose-500 hover:text-white text-rose-300 border border-rose-500/35 font-black text-[9.5px] uppercase tracking-wider rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                  title="Remove todos os produtos de exemplo que já vieram preenchidos no app"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Limpar {visibleDefaultExampleCount} Exemplos
+                </button>
               )}
-            </button>
+              <button
+                type="button"
+                onClick={handleTriggerAiStockCoaching}
+                disabled={isAiAnalyzing}
+                className="px-4 py-2 bg-gradient-to-r from-cyan-500 to-indigo-500 hover:from-cyan-400 hover:to-indigo-400 text-slate-950 font-black text-[9.5px] uppercase tracking-wider rounded-xl transition-all shadow-lg shadow-cyan-500/10 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 shrink-0"
+              >
+                {isAiAnalyzing ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    Analisando Estoque...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Mentoria por IA do Cérebro
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -13219,6 +13501,14 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                               >
                                 ✏️
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteProduct(product.id, product.name, product.isCustom)}
+                                className="p-1 text-slate-500 hover:text-rose-400 hover:bg-rose-500/15 rounded transition-all cursor-pointer shrink-0"
+                                title={product.isCustom ? "Excluir produto do estoque" : "Excluir item de exemplo do estoque"}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
                             </div>
                           )}
                         </td>
@@ -13314,6 +13604,21 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
           >
             <BarChart className="w-4 h-4 shrink-0" />
             <span>Balanço &amp; BI</span>
+          </button>
+
+          <button
+            type="button"
+            id="clean-top-site-brecho"
+            onClick={() => setIsBrechoSiteIntegrationOpen(true)}
+            className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation active:scale-95 border ${
+              selectedNiche === "brecho"
+                ? "bg-pink-600 hover:bg-pink-500 text-white border-pink-400 shadow-md"
+                : "bg-slate-950 text-pink-300 border-pink-500/25 hover:text-white"
+            }`}
+            title="Sincronizar estoque, vendas e baixas do Site Brechó"
+          >
+            <Globe className="w-4 h-4 shrink-0" />
+            <span>👗 Site Brechó</span>
           </button>
 
           <button
@@ -20108,6 +20413,7 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                     <ContabilidadeTributosModule
                       formatCurrency={formatCurrency}
                       showNotification={showNotification}
+                      userId={userId}
                       monthlyRevenueDefault={
                         transactions
                           .filter((t) => {
@@ -21698,8 +22004,36 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
               onSaveCatalog={(nextProds, nextStock) => {
                 setCustomProducts(nextProds);
                 setProductStockData(nextStock);
-                saveToLocalStorage(transactions, initialCash, nextProds, selectedNiche, productOverrides, customNiches, nextStock);
-                pushToCloud(transactions, initialCash, nextProds, productOverrides, customNiches, nextStock);
+                saveToLocalStorage(
+                  transactions,
+                  initialCash,
+                  nextProds,
+                  selectedNiche,
+                  productOverrides,
+                  customNiches,
+                  nextStock,
+                  ownerPin,
+                  securityActive,
+                  isCashRegisterOpen,
+                  staffPins,
+                  pdvPermissions,
+                  true
+                );
+                pushToCloud(
+                  transactions,
+                  initialCash,
+                  nextProds,
+                  productOverrides,
+                  customNiches,
+                  nextStock,
+                  ownerPin,
+                  securityActive,
+                  reconciliationLogs,
+                  isCashRegisterOpen,
+                  staffPins,
+                  pdvPermissions,
+                  true
+                );
               }}
               selectedNiche={selectedNiche}
               customNiches={customNiches}
@@ -22512,18 +22846,19 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                                 <input
                                   type="file"
                                   accept="image/*"
-                                  capture="environment"
                                   onChange={(e) => {
                                     const file = e.target.files?.[0];
                                     if (file) {
                                       const reader = new FileReader();
                                       reader.onload = (re) => {
+                                        const dataUrl = typeof re.target?.result === "string" ? re.target.result : "";
+                                        if (!dataUrl) return;
                                         const img = new Image();
                                         img.onload = () => {
                                           try {
                                             const canvas = document.createElement("canvas");
-                                            let w = img.width;
-                                            let h = img.height;
+                                            let w = img.naturalWidth || img.width;
+                                            let h = img.naturalHeight || img.height;
                                             const maxSide = 500;
                                             if (w > h && w > maxSide) {
                                               h = Math.round((h * maxSide) / w);
@@ -22538,18 +22873,22 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                                             if (ctx) {
                                               ctx.drawImage(img, 0, 0, w, h);
                                               setNewProdImageUrl(canvas.toDataURL("image/jpeg", 0.82));
-                                              showNotification("Foto do produto capturada e comprimida! 📸✅", "success");
+                                              showNotification("Foto do produto carregada com sucesso! 📸✅", "success");
                                             }
                                           } catch (err) {
-                                            setNewProdImageUrl(re.target?.result as string);
+                                            setNewProdImageUrl(dataUrl);
                                           }
                                         };
-                                        img.src = re.target?.result as string;
+                                        img.onerror = () => {
+                                          showNotification("Não foi possível carregar essa foto. Tente outra imagem (JPG/PNG).", "error");
+                                        };
+                                        img.src = dataUrl;
                                       };
                                       reader.readAsDataURL(file);
                                     }
+                                    e.target.value = "";
                                   }}
-                                  className="hidden"
+                                  className="sr-only"
                                   id="custom-prod-image-uploader"
                                 />
                                 <label
@@ -22557,7 +22896,7 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                                   className="px-2.5 py-2 bg-slate-900 hover:bg-slate-850 border border-white/10 text-emerald-300 hover:text-white rounded-lg text-[9px] font-bold uppercase transition-all cursor-pointer flex-1 text-center flex items-center justify-center gap-1.5 shadow-sm"
                                 >
                                   <Camera className="w-3.5 h-3.5 text-emerald-400" />
-                                  <span>Tirar Foto / Galeria 📸</span>
+                                  <span>Enviar da Galeria / Foto 📸</span>
                                 </label>
                               </div>
                             </div>
@@ -22767,23 +23106,73 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                         </button>
                       );
                     })}
+                    {visibleDefaultExampleCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearDefaultExampleProducts}
+                        className="ml-auto px-2.5 py-1.5 rounded-full text-[9.5px] font-black uppercase tracking-wider bg-rose-500/15 hover:bg-rose-500 hover:text-white text-rose-300 border border-rose-500/30 transition-all flex items-center gap-1 shrink-0 cursor-pointer"
+                        title="Excluir todos os itens de exemplo que você não vende"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Limpar {visibleDefaultExampleCount} Exemplos</span>
+                      </button>
+                    )}
                   </div>
 
                   {/* Grid layout for point-and-click Catalog buttons */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3.5 max-h-[480px] overflow-y-auto no-scrollbar pr-0.5 pb-2">
                     {activeProductsList.length === 0 ? (
-                      <div className="col-span-full py-12 text-center text-slate-400 text-xs uppercase font-bold border-2 border-dashed border-white/10 rounded-2xl flex flex-col items-center justify-center gap-2.5">
-                        <ShoppingBag className="w-8 h-8 text-slate-500" />
-                        <span>Nenhum item nesta categoria ({selectedCategory.toUpperCase()}).</span>
-                        {selectedCategory !== "Todos" && (
+                      <div className="col-span-full py-10 px-4 text-center text-slate-400 text-xs font-bold border-2 border-dashed border-white/10 rounded-2xl flex flex-col items-center justify-center gap-3">
+                        <ShoppingBag className="w-8 h-8 text-emerald-400/70" />
+                        <div className="space-y-1">
+                          <span className="block uppercase text-slate-200">
+                            {selectedCategory === "Todos"
+                              ? "Seu catálogo está limpo e pronto para os seus produtos!"
+                              : `Nenhum item nesta categoria (${selectedCategory.toUpperCase()}).`}
+                          </span>
+                          <span className="text-[11px] font-normal text-slate-400 block">
+                            Cadastre apenas os itens reais que você vende no seu comércio.
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-center gap-2">
                           <button
                             type="button"
-                            onClick={() => setSelectedCategory("Todos")}
-                            className="px-3 py-1.5 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 border border-emerald-500/30 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                            onClick={() => {
+                              setOpMode("cadastro_produtos");
+                              if (onSubTabChange) onSubTabChange("cadastro_produtos");
+                            }}
+                            className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-xs font-black uppercase transition-all cursor-pointer"
                           >
-                            Ver Todos os Produtos
+                            + Cadastrar Meu Primeiro Produto
                           </button>
-                        )}
+                          {selectedCategory !== "Todos" && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedCategory("Todos")}
+                              className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/10 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                            >
+                              Ver Todos
+                            </button>
+                          )}
+                          {(defaultProductsByNiche[selectedNiche] || []).length > 0 && visibleDefaultExampleCount === 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cleaned = { ...productOverrides };
+                                (defaultProductsByNiche[selectedNiche] || []).forEach((_, idx) => {
+                                  const id = `def_${selectedNiche}_${idx}`;
+                                  if (cleaned[id]?.deleted) delete cleaned[id];
+                                });
+                                setProductOverrides(cleaned);
+                                setShowExamplesForNiche(prev => ({ ...prev, [selectedNiche]: true }));
+                                saveToLocalStorage(transactions, initialCash, customProducts, selectedNiche, cleaned);
+                              }}
+                              className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white border border-white/10 rounded-xl text-[11px] font-bold transition-all cursor-pointer"
+                            >
+                              ⚡ Carregar Exemplos (Opcional)
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ) : (
                       activeProductsList.map((product) => {
@@ -22962,19 +23351,17 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                                 >
                                   <ClipboardEdit className="w-4 h-4" />
                                 </button>
-                                {isCustom && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleDeleteProduct((product as any).id, product.name);
-                                    }}
-                                    className="text-slate-400 hover:text-rose-400 p-1.5 hover:bg-rose-500/15 rounded-xl transition-all shrink-0 cursor-pointer"
-                                    title="Excluir item customizado"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDeleteProduct((product as any).id, product.name, isCustom);
+                                  }}
+                                  className="text-slate-400 hover:text-rose-400 p-1.5 hover:bg-rose-500/15 rounded-xl transition-all shrink-0 cursor-pointer"
+                                  title={isCustom ? "Excluir item do catálogo" : "Excluir item de exemplo"}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
                               </div>
                             </div>
 
@@ -26002,14 +26389,13 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                           }
                         }
                       } else {
-                        // Fallback
                         try {
                           await navigator.clipboard.writeText(receiptText);
-                          showNotification("Copiado! Cole no Bluetooth/Notas.", "success");
+                          showNotification("Seu navegador não suporta compartilhamento direto. Copiamos o texto do recibo para você colar! 📋✅", "info");
                         } catch (clipboardErr) {
                           console.error(clipboardErr);
+                          showNotification("Seu navegador atual não suporta compartilhamento sem fio direto.", "warning");
                         }
-                        alert("Seu navegador atual não suporta compartilhamento sem fio direto. Copiamos o texto do recibo para você colar onde preferir!");
                       }
                     }}
                     className="bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 text-emerald-400 font-bold p-2.5 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all text-center text-[10px]"
@@ -26838,6 +27224,48 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
           applySavedPrinterConfig(newConfig);
         }}
         showNotification={showNotification}
+      />
+
+      {/* INTEGRAÇÃO SITE BRECHÓ (AI STUDIO / FIREBASE / ESTOQUE / BAIXAS / CONTABILIDADE) */}
+      <BrechoSiteIntegrationModal
+        isOpen={isBrechoSiteIntegrationOpen}
+        onClose={() => setIsBrechoSiteIntegrationOpen(false)}
+        userId={userId}
+        formatCurrency={formatCurrency}
+        showNotification={showNotification}
+        customProducts={customProducts}
+        productStockData={productStockData}
+        transactions={transactions}
+        onApplyPdvSync={({ nextCustomProducts, nextProductStockData, newTransactions }) => {
+          const nextTxs = newTransactions.length > 0 ? [...newTransactions, ...transactions] : transactions;
+          setCustomProducts(nextCustomProducts);
+          setProductStockData(nextProductStockData);
+          if (newTransactions.length > 0) {
+            setTransactions(nextTxs);
+          }
+          saveToLocalStorage(
+            nextTxs,
+            initialCash,
+            nextCustomProducts,
+            selectedNiche,
+            productOverrides,
+            customNiches,
+            nextProductStockData
+          );
+          pushToCloud(
+            nextTxs,
+            initialCash,
+            nextCustomProducts,
+            productOverrides,
+            customNiches,
+            nextProductStockData
+          );
+        }}
+        onOpenContabilidade={() => {
+          setOpMode("proprietario");
+          setActiveConfigTab("tributos");
+          if (onSubTabChange) onSubTabChange("proprietario");
+        }}
       />
 
     </div>

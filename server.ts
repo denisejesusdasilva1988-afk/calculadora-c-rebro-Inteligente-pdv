@@ -5,6 +5,7 @@ import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
 import webpush from "web-push";
+import crypto from "crypto";
 
 dotenv.config();
 
@@ -1496,6 +1497,261 @@ async function startServer() {
       console.error("Error generating Gemini content:", error);
       res.status(500).json({ error: error.message || "Erro no servidor ao consultar Gemini" });
     }
+  });
+
+  // --- INTEGRAÇÃO SITE BRECHÓ (GOOGLE AI STUDIO / FIREBASE) <-> CALCULADORA CÉREBRO PDV ---
+  const BRECHO_TOKENS_FILE = path.join(process.cwd(), "brecho-site-tokens.json");
+  const BRECHO_EVENTS_FILE = path.join(process.cwd(), "brecho-site-events.json");
+
+  const hashSyncToken = (rawToken: string): string =>
+    crypto.createHash("sha256").update(rawToken).digest("hex");
+
+  const safeCompareHash = (hashA: string, hashB: string): boolean => {
+    if (!hashA || !hashB || hashA.length !== hashB.length) return false;
+    try {
+      return crypto.timingSafeEqual(Buffer.from(hashA, "utf8"), Buffer.from(hashB, "utf8"));
+    } catch {
+      return false;
+    }
+  };
+
+  const isValidStoreId = (id: unknown): id is string =>
+    typeof id === "string" && /^[a-zA-Z0-9_-]{3,64}$/.test(id.trim());
+
+  const readJsonSafe = <T,>(filePath: string, fallback: T): T => {
+    try {
+      if (fs.existsSync(filePath)) {
+        return JSON.parse(fs.readFileSync(filePath, "utf-8")) as T;
+      }
+    } catch {}
+    return fallback;
+  };
+
+  const writeJsonSafe = (filePath: string, data: any) => {
+    try {
+      fs.writeFileSync(filePath, JSON.stringify(data, null, 2), "utf-8");
+    } catch (e) {
+      console.error("[BrechoSync] Erro ao salvar arquivo local:", e);
+    }
+  };
+
+  const sanitizeIncomingPiece = (raw: any, index = 0) => {
+    if (!raw || typeof raw !== "object") return null;
+    const rawId = raw.externalId ?? raw.id ?? raw.sku ?? `site_${Date.now()}_${index}`;
+    const externalId = String(rawId).trim().slice(0, 128);
+    const name = String(raw.name ?? raw.nome ?? raw.title ?? raw.titulo ?? "").trim().slice(0, 200);
+    if (!name) return null;
+
+    const toNum = (v: any) => {
+      if (typeof v === "number") return Number.isFinite(v) && v >= 0 ? v : 0;
+      if (typeof v === "string") {
+        const cleaned = v.replace(/[R$\s]/g, "").replace(/\./g, "").replace(",", ".");
+        const n = parseFloat(cleaned);
+        return Number.isFinite(n) && n >= 0 ? n : 0;
+      }
+      return 0;
+    };
+
+    const statusRaw = String(raw.status ?? (raw.vendido === true || raw.sold === true ? "sold" : "available"))
+      .trim()
+      .toLowerCase();
+    const isSold =
+      ["sold", "vendido", "vendida", "esgotado", "indisponivel", "true"].includes(statusRaw) ||
+      raw.vendido === true ||
+      raw.sold === true ||
+      raw.disponivel === false;
+
+    const imgStr = typeof (raw.imageUrl ?? raw.imagem ?? raw.foto) === "string"
+      ? String(raw.imageUrl ?? raw.imagem ?? raw.foto).trim().slice(0, 600)
+      : "";
+    const safeImageUrl = imgStr.startsWith("https://") || imgStr.startsWith("http://") ? imgStr : "";
+
+    return {
+      externalId,
+      sku: raw.sku || raw.codigo ? String(raw.sku ?? raw.codigo).trim().slice(0, 64) : undefined,
+      name,
+      size: raw.size || raw.tamanho ? String(raw.size ?? raw.tamanho).trim().slice(0, 32) : "Único",
+      brand: raw.brand || raw.marca ? String(raw.brand ?? raw.marca).trim().slice(0, 80) : undefined,
+      condition: raw.condition || raw.estado ? String(raw.condition ?? raw.estado).trim().slice(0, 64) : "Excelente",
+      buyCost: toNum(raw.buyCost ?? raw.costPrice ?? raw.custo ?? 0),
+      salePrice: toNum(raw.salePrice ?? raw.price ?? raw.preco ?? raw.valor ?? 0),
+      status: isSold ? ("sold" as const) : ("available" as const),
+      paymentMethod: raw.paymentMethod || raw.formaPagamento
+        ? String(raw.paymentMethod ?? raw.formaPagamento).trim().toLowerCase().slice(0, 32)
+        : "pix",
+      customerName: raw.customerName || raw.cliente
+        ? String(raw.customerName ?? raw.cliente).trim().slice(0, 120)
+        : undefined,
+      soldAt: isSold ? String(raw.soldAt || new Date().toISOString()).slice(0, 64) : undefined,
+      imageUrl: safeImageUrl || undefined,
+      source: "site" as const,
+      updatedAt: new Date().toISOString()
+    };
+  };
+
+  app.use("/api/brecho-site", (req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Brecho-Token, X-Brecho-Store");
+    if (req.method === "OPTIONS") {
+      return res.status(204).end();
+    }
+    next();
+  });
+
+  app.post("/api/brecho-site/token/generate", (req, res) => {
+    try {
+      const requestedId = String(req.body?.storeId || "").trim();
+      if (!isValidStoreId(requestedId)) {
+        return res.status(400).json({ error: "Identificador da loja (storeId) inválido." });
+      }
+      const tokensMap = readJsonSafe<Record<string, { hash: string; createdAt: string }>>(BRECHO_TOKENS_FILE, {});
+      let targetStoreId = requestedId;
+      const existing = tokensMap[targetStoreId];
+      if (existing) {
+        const providedCurrent = String(req.body?.currentToken || req.headers["x-brecho-token"] || "").trim();
+        const canRotate = providedCurrent && safeCompareHash(hashSyncToken(providedCurrent), existing.hash);
+        if (!canRotate) {
+          targetStoreId = `${requestedId.slice(0, 48)}_${crypto.randomBytes(4).toString("hex")}`;
+        }
+      }
+      const rawToken = `brc_${crypto.randomBytes(24).toString("hex")}`;
+      tokensMap[targetStoreId] = {
+        hash: hashSyncToken(rawToken),
+        createdAt: new Date().toISOString()
+      };
+      writeJsonSafe(BRECHO_TOKENS_FILE, tokensMap);
+      return res.json({ success: true, storeId: targetStoreId, token: rawToken });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || "Erro ao gerar token de integração." });
+    }
+  });
+
+  const authenticateBrechoBridge = (req: express.Request): { ok: boolean; storeId?: string; status?: number; error?: string } => {
+    const storeId = String(req.body?.storeId || req.query?.storeId || req.headers["x-brecho-store"] || "").trim();
+    if (!isValidStoreId(storeId)) {
+      return { ok: false, status: 400, error: "storeId inválido ou ausente." };
+    }
+    const authHeader = String(req.headers.authorization || "");
+    const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
+    const token = String(req.headers["x-brecho-token"] || bearer || "").trim();
+    if (!token) {
+      return { ok: false, status: 401, error: "Token de sincronização ausente (X-Brecho-Token ou Bearer)." };
+    }
+    const tokensMap = readJsonSafe<Record<string, { hash: string }>>(BRECHO_TOKENS_FILE, {});
+    const record = tokensMap[storeId];
+    if (!record || !safeCompareHash(hashSyncToken(token), record.hash)) {
+      return { ok: false, status: 403, error: "Token inválido ou não autorizado para esta loja." };
+    }
+    return { ok: true, storeId };
+  };
+
+  app.post("/api/brecho-site/webhook", (req, res) => {
+    const auth = authenticateBrechoBridge(req);
+    if (!auth.ok || !auth.storeId) return res.status(auth.status || 401).json({ error: auth.error });
+
+    try {
+      const eventRaw = String(req.body?.event || "piece.updated").trim();
+      const allowedEvents = ["piece.sold", "piece.created", "piece.updated", "stock.sync"];
+      const event = allowedEvents.includes(eventRaw) ? eventRaw : "piece.updated";
+
+      const singlePiece = req.body?.piece ? sanitizeIncomingPiece(req.body.piece, 0) : null;
+      const batchPieces = Array.isArray(req.body?.pieces)
+        ? req.body.pieces.slice(0, 300).map((p: any, i: number) => sanitizeIncomingPiece(p, i)).filter(Boolean)
+        : [];
+
+      if (!singlePiece && batchPieces.length === 0) {
+        return res.status(400).json({ error: "Envie ao menos 'piece' ou 'pieces' válidos no corpo JSON." });
+      }
+
+      const dbEvents = readJsonSafe<Record<string, { incoming: any[]; outbound: any[] }>>(BRECHO_EVENTS_FILE, {});
+      const storeBucket = dbEvents[auth.storeId] || { incoming: [], outbound: [] };
+
+      const entry = {
+        id: `evt_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`,
+        event: event === "piece.sold" && singlePiece ? "piece.sold" : event,
+        receivedAt: new Date().toISOString(),
+        piece: singlePiece
+          ? event === "piece.sold"
+            ? { ...singlePiece, status: "sold" }
+            : singlePiece
+          : undefined,
+        pieces: batchPieces.length > 0 ? batchPieces : undefined
+      };
+
+      storeBucket.incoming = [...storeBucket.incoming.slice(-199), entry];
+      dbEvents[auth.storeId] = storeBucket;
+      writeJsonSafe(BRECHO_EVENTS_FILE, dbEvents);
+
+      return res.status(201).json({
+        success: true,
+        eventId: entry.id,
+        count: batchPieces.length || 1
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || "Erro ao processar webhook do Brechó." });
+    }
+  });
+
+  app.get("/api/brecho-site/events", (req, res) => {
+    const auth = authenticateBrechoBridge(req);
+    if (!auth.ok || !auth.storeId) return res.status(auth.status || 401).json({ error: auth.error });
+
+    const dbEvents = readJsonSafe<Record<string, { incoming: any[]; outbound: any[] }>>(BRECHO_EVENTS_FILE, {});
+    const storeBucket = dbEvents[auth.storeId] || { incoming: [], outbound: [] };
+    return res.json({ success: true, events: storeBucket.incoming || [] });
+  });
+
+  app.post("/api/brecho-site/events/ack", (req, res) => {
+    const auth = authenticateBrechoBridge(req);
+    if (!auth.ok || !auth.storeId) return res.status(auth.status || 401).json({ error: auth.error });
+
+    const ids = Array.isArray(req.body?.eventIds) ? req.body.eventIds.map((x: any) => String(x)) : [];
+    const idSet = new Set(ids);
+    const dbEvents = readJsonSafe<Record<string, { incoming: any[]; outbound: any[] }>>(BRECHO_EVENTS_FILE, {});
+    const storeBucket = dbEvents[auth.storeId] || { incoming: [], outbound: [] };
+    storeBucket.incoming = (storeBucket.incoming || []).filter((evt: any) => !idSet.has(evt.id));
+    dbEvents[auth.storeId] = storeBucket;
+    writeJsonSafe(BRECHO_EVENTS_FILE, dbEvents);
+    return res.json({ success: true, remaining: storeBucket.incoming.length });
+  });
+
+  app.post("/api/brecho-site/outbound", (req, res) => {
+    const auth = authenticateBrechoBridge(req);
+    if (!auth.ok || !auth.storeId) return res.status(auth.status || 401).json({ error: auth.error });
+
+    const updates = Array.isArray(req.body?.updates) ? req.body.updates.slice(0, 200) : [];
+    const sanitized = updates
+      .filter((u: any) => u && (u.externalId || u.sku || u.name))
+      .map((u: any) => ({
+        id: `out_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+        externalId: u.externalId ? String(u.externalId).slice(0, 128) : undefined,
+        sku: u.sku ? String(u.sku).slice(0, 64) : undefined,
+        name: u.name ? String(u.name).slice(0, 200) : undefined,
+        status: u.status === "available" ? "available" : "sold",
+        soldAt: u.soldAt || new Date().toISOString(),
+        source: "calculadora_cerebro_pdv"
+      }));
+
+    if (sanitized.length === 0) {
+      return res.status(400).json({ error: "Nenhuma atualização válida informada." });
+    }
+
+    const dbEvents = readJsonSafe<Record<string, { incoming: any[]; outbound: any[] }>>(BRECHO_EVENTS_FILE, {});
+    const storeBucket = dbEvents[auth.storeId] || { incoming: [], outbound: [] };
+    storeBucket.outbound = [...(storeBucket.outbound || []).slice(-199), ...sanitized];
+    dbEvents[auth.storeId] = storeBucket;
+    writeJsonSafe(BRECHO_EVENTS_FILE, dbEvents);
+    return res.json({ success: true, queued: sanitized.length });
+  });
+
+  app.get("/api/brecho-site/outbound", (req, res) => {
+    const auth = authenticateBrechoBridge(req);
+    if (!auth.ok || !auth.storeId) return res.status(auth.status || 401).json({ error: auth.error });
+
+    const dbEvents = readJsonSafe<Record<string, { incoming: any[]; outbound: any[] }>>(BRECHO_EVENTS_FILE, {});
+    const storeBucket = dbEvents[auth.storeId] || { incoming: [], outbound: [] };
+    return res.json({ success: true, updates: storeBucket.outbound || [] });
   });
 
   // Vite middleware for development
