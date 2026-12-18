@@ -409,6 +409,12 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
           currentToken: config.webhookToken || undefined
         })
       });
+      const contentType = res.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) {
+        throw new Error(
+          "Este endereço publicado (hospedagem estática) não tem servidor Webhook ativo. Use a Aba 2 (Conectar Firebase do Site) — não precisa de token!"
+        );
+      }
       const data = await res.json();
       if (!res.ok || !data.token) {
         throw new Error(data.error || "Falha ao gerar token.");
@@ -418,9 +424,9 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
         storeSyncId: data.storeId,
         webhookToken: data.token
       }));
-      showNotification("Token seguro de integração gerado! Copie o prompt pronto abaixo para o seu site.", "success");
+      showNotification("Token seguro gerado aqui no PDV! Agora clique em 'Copiar Prompt' e cole no AI Studio do seu site.", "success");
     } catch (err: any) {
-      showNotification(`Erro ao gerar token: ${err?.message || err}`, "error");
+      showNotification(`${err?.message || err}`, "error");
     } finally {
       setIsGeneratingToken(false);
     }
@@ -582,7 +588,7 @@ Body JSON:
     >
       <div className="bg-slate-900 border border-pink-500/30 rounded-3xl w-full max-w-5xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden text-slate-100">
         {/* Header */}
-        <div className="p-4 sm:p-5 bg-gradient-to-r from-slate-900 via-pink-950/35 to-slate-900 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="shrink-0 p-4 sm:p-5 bg-gradient-to-r from-slate-900 via-pink-950/35 to-slate-900 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start sm:items-center gap-3 text-left">
             <div className="p-2.5 rounded-2xl bg-pink-500/20 border border-pink-500/30 text-pink-400 shrink-0">
               <Globe className="w-6 h-6" />
@@ -622,7 +628,7 @@ Body JSON:
         </div>
 
         {/* Navigation Tabs */}
-        <div className="px-4 pt-3 pb-2 bg-slate-950/60 border-b border-white/5 flex gap-2 overflow-x-auto no-scrollbar">
+        <div className="shrink-0 px-4 pt-3 pb-2 bg-slate-950/60 border-b border-white/5 flex gap-2 overflow-x-auto no-scrollbar">
           {[
             { id: "estoque_baixas", label: "1. Contar Estoque & Baixas", icon: PackageCheck },
             { id: "firebase_site", label: "2. Conectar Firebase do Site", icon: Database },
@@ -1107,7 +1113,10 @@ Body JSON:
                       Integração em Tempo Real via Prompt no Google AI Studio do Seu Site
                     </h3>
                     <p className="text-[11px] text-slate-300 mt-0.5">
-                      Gere o token abaixo, copie o prompt pronto e cole no chat do projeto do seu site no Google AI Studio.
+                      O token <strong>não existe pronto no seu site</strong> — você cria clicando em{" "}
+                      <strong>Gerar Token Seguro</strong> (em servidores com backend Node). Se você usa{" "}
+                      <code className="text-amber-300">calculadoracerebro.com.br</code>, prefira a{" "}
+                      <strong>Aba 2 (Firebase do Site)</strong>, que não precisa de token!
                     </p>
                   </div>
                   <button
@@ -1133,7 +1142,7 @@ Body JSON:
                   <div className="bg-slate-900 p-2.5 rounded-xl border border-white/10">
                     <span className="text-[9px] uppercase text-slate-400 font-bold block">Token Webhook (X-Brecho-Token):</span>
                     <span className="font-mono font-bold text-emerald-300 break-all">
-                      {config.webhookToken || "Clique em 'Gerar Token Seguro' ao lado"}
+                      {config.webhookToken || "Toque no botão verde 'GERAR TOKEN SEGURO' acima"}
                     </span>
                   </div>
                 </div>

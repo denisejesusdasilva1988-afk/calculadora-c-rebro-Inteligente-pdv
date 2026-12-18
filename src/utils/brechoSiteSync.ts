@@ -3,6 +3,7 @@ import {
   getFirestore,
   collection,
   getDocs,
+  getDoc,
   doc,
   updateDoc,
   addDoc,
@@ -471,11 +472,17 @@ export function normalizeExternalDocToPiece(
 export async function fetchExternalBrechoPiecesWithDiscovery(
   config: BrechoSiteConfig
 ): Promise<{ pieces: BrechoSitePiece[]; resolvedCollection: string }> {
-  const primaryCol = (config.collectionName || "pieces").trim();
-  if (!primaryCol) throw new Error("Informe o nome da coleção do Firestore no site (ex: pieces, pecas, products).");
-  const { db } = await getOrInitExternalBrechoFirebase(config.firebaseConfig);
+  const rawPrimary = (config.collectionName || "pieces").trim();
+  if (!rawPrimary) throw new Error("Informe o nome da coleção do Firestore no site (ex: pieces, pecas, products).");
+  const { app, db } = await getOrInitExternalBrechoFirebase(config.firebaseConfig);
+  const extUid = getAuth(app).currentUser?.uid || "";
+  const primaryCol = extUid ? rawPrimary.replace(/\{uid\}/gi, extUid) : rawPrimary;
 
   const readCol = async (colName: string): Promise<BrechoSitePiece[]> => {
+    const segs = colName.split("/").filter(Boolean);
+    if (segs.length % 2 === 0 && segs.length === 2) {
+      return readDocArrays(segs[0], segs[1]);
+    }
     const q = query(collection(db, colName), limit(500));
     const snap = await getDocs(q);
     const list: BrechoSitePiece[] = [];
@@ -485,16 +492,64 @@ export async function fetchExternalBrechoPiecesWithDiscovery(
     return list;
   };
 
+  const readDocArrays = async (colName: string, docId: string): Promise<BrechoSitePiece[]> => {
+    if (!docId) return [];
+    const snap = await getDoc(doc(db, colName, docId));
+    if (!snap.exists()) return [];
+    const data = snap.data() || {};
+    const arrayKeys = ["pieces", "products", "pecas", "produtos", "items", "roupas", "inventory", "garimpo", "catalog", "brechoItems", "clothes"];
+    for (const k of arrayKeys) {
+      if (Array.isArray(data[k]) && data[k].length > 0) {
+        return data[k]
+          .filter((row: any) => row && typeof row === "object")
+          .map((row: any, idx: number) =>
+            normalizeExternalDocToPiece(String(row.id || row.externalId || row.sku || `${k}_${idx + 1}`), row, config.fieldMap)
+          );
+      }
+    }
+    return [];
+  };
+
+  const rootCandidates = [
+    "pecas",
+    "peças",
+    "products",
+    "produtos",
+    "roupas",
+    "items",
+    "garimpo",
+    "catalog",
+    "inventory",
+    "estoque",
+    "clothes",
+    "brecho",
+    "stock",
+    "listings",
+    "catalog_items",
+    "pieces"
+  ];
+  const userSubCandidates = extUid
+    ? [
+        `users/${extUid}/pieces`,
+        `users/${extUid}/products`,
+        `users/${extUid}/pecas`,
+        `users/${extUid}/produtos`,
+        `users/${extUid}/roupas`,
+        `users/${extUid}/items`,
+        `users/${extUid}/inventory`,
+        `users/${extUid}/garimpo`,
+        `users/${extUid}/clothes`
+      ]
+    : [];
+  const allCandidates = [...rootCandidates, ...userSubCandidates].filter((c) => c !== primaryCol);
+
   try {
     const pieces = await readCol(primaryCol);
     if (pieces.length > 0) {
       return { pieces, resolvedCollection: primaryCol };
     }
-    // Primary readable but empty: check common fallbacks with data
-    const candidates = ["products", "pecas", "produtos", "roupas", "items", "garimpo", "catalog", "pieces"].filter(
-      (c) => c !== primaryCol
-    );
-    for (const alt of candidates) {
+    // Primary readable but empty: check fallbacks with data
+    for (const alt of allCandidates) {
       try {
         const altPieces = await readCol(alt);
         if (altPieces.length > 0) {
@@ -502,18 +557,42 @@ export async function fetchExternalBrechoPiecesWithDiscovery(
         }
       } catch {}
     }
+    if (extUid) {
+      for (const docCol of ["users", "userData", "stores"]) {
+        try {
+          const arrPieces = await readDocArrays(docCol, extUid);
+          if (arrPieces.length > 0) {
+            return { pieces: arrPieces, resolvedCollection: `${docCol}/${extUid}` };
+          }
+        } catch {}
+      }
+    }
     return { pieces, resolvedCollection: primaryCol };
   } catch (err: any) {
     const msg = String(err?.message || err).toLowerCase();
     if (msg.includes("permission") || msg.includes("insufficient")) {
-      const candidates = ["products", "pecas", "produtos", "roupas", "items", "garimpo", "catalog", "pieces"].filter(
-        (c) => c !== primaryCol
-      );
-      for (const alt of candidates) {
+      let readableEmptyCol: string | null = null;
+      for (const alt of allCandidates) {
         try {
           const altPieces = await readCol(alt);
-          return { pieces: altPieces, resolvedCollection: alt };
+          if (altPieces.length > 0) {
+            return { pieces: altPieces, resolvedCollection: alt };
+          }
+          if (!readableEmptyCol) readableEmptyCol = alt;
         } catch {}
+      }
+      if (extUid) {
+        for (const docCol of ["users", "userData", "stores"]) {
+          try {
+            const arrPieces = await readDocArrays(docCol, extUid);
+            if (arrPieces.length > 0) {
+              return { pieces: arrPieces, resolvedCollection: `${docCol}/${extUid}` };
+            }
+          } catch {}
+        }
+      }
+      if (readableEmptyCol) {
+        return { pieces: [], resolvedCollection: readableEmptyCol };
       }
     }
     throw err;
@@ -531,6 +610,7 @@ export async function updateExternalBrechoPieceStatus(
   targetStatus: "available" | "sold"
 ): Promise<void> {
   const colName = (config.collectionName || "pieces").trim();
+  if (colName.split("/").filter(Boolean).length % 2 === 0) return;
   const { db } = await getOrInitExternalBrechoFirebase(config.firebaseConfig);
   const docRef = doc(db, colName, piece.externalId);
   const isSold = targetStatus === "sold";
