@@ -16110,34 +16110,38 @@ export default function App() {
       <AnimatePresence>
         {notification && (
           <motion.div
-            initial={{ opacity: 0, y: 50, scale: 0.9 }}
+            initial={{ opacity: 0, y: -30, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.9, y: 20 }}
-            className="fixed bottom-32 left-1/2 -translate-x-1/2 z-[110] w-[90%] max-w-xs"
+            exit={{ opacity: 0, scale: 0.95, y: -20 }}
+            onClick={() => setNotification(null)}
+            className="fixed top-4 left-1/2 -translate-x-1/2 z-[120] w-[92%] max-w-md cursor-pointer"
           >
             <div
-              className={`flex items-center gap-3 p-4 rounded-2xl shadow-2xl border ${
+              className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl shadow-2xl border ${
                 notification.type === "success"
                   ? "bg-green-600 border-green-500 text-white"
                   : notification.type === "error"
-                    ? "bg-red-600 border-red-550 text-white"
+                    ? "bg-red-600 border-red-500 text-white"
                     : notification.type === "syncing"
                       ? "bg-emerald-600 border-emerald-500 text-white"
-                      : "bg-slate-900 border-slate-800 text-slate-200"
+                      : "bg-slate-900 border-slate-700 text-slate-200"
               }`}
             >
-              {notification.type === "syncing" ? (
-                <Loader2 className="w-5 h-5 animate-spin" />
-              ) : notification.type === "success" ? (
-                <Check className="w-5 h-5" />
-              ) : notification.type === "error" ? (
-                <WifiOff className="w-5 h-5" />
-              ) : (
-                <Info className="w-5 h-5" />
-              )}
-              <span className="text-[11px] font-black uppercase tracking-widest">
-                {notification.message}
-              </span>
+              <div className="flex items-center gap-2.5 min-w-0">
+                {notification.type === "syncing" ? (
+                  <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                ) : notification.type === "success" ? (
+                  <Check className="w-5 h-5 shrink-0" />
+                ) : notification.type === "error" ? (
+                  <WifiOff className="w-5 h-5 shrink-0" />
+                ) : (
+                  <Info className="w-5 h-5 shrink-0" />
+                )}
+                <span className="text-[11px] font-black uppercase tracking-wider leading-snug">
+                  {notification.message}
+                </span>
+              </div>
+              <X className="w-4 h-4 shrink-0 opacity-80" />
             </div>
           </motion.div>
         )}

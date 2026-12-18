@@ -36,7 +36,7 @@ import {
   parseFirebaseConfigInput,
   signInExternalBrechoGoogle,
   getExternalBrechoUserEmail,
-  fetchExternalBrechoPieces,
+  fetchExternalBrechoPiecesWithDiscovery,
   updateExternalBrechoPieceStatus,
   publishPieceToExternalFirebase,
   parseBulkSiteCatalogText,
@@ -93,6 +93,7 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
   const [isGeneratingToken, setIsGeneratingToken] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [externalAuthEmail, setExternalAuthEmail] = useState<string | null>(null);
+  const [firebaseSyncError, setFirebaseSyncError] = useState<string | null>(null);
   const [pendingPushCount, setPendingPushCount] = useState(0);
 
   useEffect(() => {
@@ -102,6 +103,7 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
     setPieces(loadSyncedSitePieces(userId));
     setSyncedSaleIds(loadSyncedSaleIds(userId));
     setExternalAuthEmail(getExternalBrechoUserEmail(loaded.firebaseConfig));
+    setFirebaseSyncError(null);
   }, [isOpen, userId]);
 
   useEffect(() => {
@@ -220,14 +222,20 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
 
   const handleSyncNow = async () => {
     setIsSyncingNow(true);
+    setFirebaseSyncError(null);
+    let activeConfig = config;
     try {
       let incomingPieces: BrechoSitePiece[] = [];
       let pulledFromFirebase = false;
       let pulledFromWebhook = false;
 
-      // 1. Direct Firebase pull if configured
-      if (config.firebaseConfig.projectId && config.firebaseConfig.apiKey) {
-        const fbPieces = await fetchExternalBrechoPieces(config);
+      // 1. Direct Firebase pull if configured (with auto-discovery of collection name)
+      if (activeConfig.firebaseConfig.projectId && activeConfig.firebaseConfig.apiKey) {
+        const { pieces: fbPieces, resolvedCollection } = await fetchExternalBrechoPiecesWithDiscovery(activeConfig);
+        if (resolvedCollection && resolvedCollection !== activeConfig.collectionName) {
+          activeConfig = { ...activeConfig, collectionName: resolvedCollection };
+          updateConfig((prev) => ({ ...prev, collectionName: resolvedCollection }));
+        }
         incomingPieces = fbPieces;
         pulledFromFirebase = true;
       }
@@ -287,32 +295,32 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
         incomingPieces = pieces.filter((p) => p.source !== "pdv");
       }
 
-      const result = applyReconciliationToStore(incomingPieces, config);
+      const result = applyReconciliationToStore(incomingPieces, activeConfig);
 
       // 3. Push counter sales back to site if autoMarkSoldOnSite is active
       let pushedToSiteCount = 0;
-      if (config.autoMarkSoldOnSite && result.piecesPendingSiteSold.length > 0) {
-        if (config.firebaseConfig.projectId && config.firebaseConfig.apiKey) {
+      if (activeConfig.autoMarkSoldOnSite && result.piecesPendingSiteSold.length > 0) {
+        if (activeConfig.firebaseConfig.projectId && activeConfig.firebaseConfig.apiKey) {
           for (const p of result.piecesPendingSiteSold) {
             try {
-              await updateExternalBrechoPieceStatus(config, p, "sold");
+              await updateExternalBrechoPieceStatus(activeConfig, p, "sold");
               pushedToSiteCount++;
             } catch (err) {
               console.warn("Não foi possível atualizar status no Firebase do site:", err);
             }
           }
         }
-        if (config.webhookToken && config.storeSyncId) {
+        if (activeConfig.webhookToken && activeConfig.storeSyncId) {
           try {
             await fetch("/api/brecho-site/outbound", {
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
-                "X-Brecho-Token": config.webhookToken,
-                "X-Brecho-Store": config.storeSyncId
+                "X-Brecho-Token": activeConfig.webhookToken,
+                "X-Brecho-Store": activeConfig.storeSyncId
               },
               body: JSON.stringify({
-                storeId: config.storeSyncId,
+                storeId: activeConfig.storeSyncId,
                 updates: result.piecesPendingSiteSold.map((p) => ({
                   externalId: p.externalId,
                   sku: p.sku,
@@ -343,11 +351,13 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
     } catch (err: any) {
       const msg = err?.message || String(err);
       if (msg.toLowerCase().includes("permission") || msg.toLowerCase().includes("insufficient")) {
-        showNotification(
-          "O Firebase do seu site pediu login ou permissão de leitura. Use o botão 'Entrar com Google no Firebase do Site' ou use o Webhook/Prompt!",
-          "error"
-        );
+        const permMsg =
+          "O Firebase do seu site bloqueou a leitura direta (regras do Firestore ou nome da coleção diferente). Veja as 2 soluções rápidas abaixo!";
+        setFirebaseSyncError(permMsg);
+        setActiveTab("firebase_site");
+        showNotification(permMsg, "error");
       } else {
+        setFirebaseSyncError(msg);
         showNotification(`Erro na sincronização: ${msg}`, "error");
       }
     } finally {
@@ -374,12 +384,16 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
   };
 
   const handleGoogleLoginSiteFirebase = async () => {
+    setFirebaseSyncError(null);
     try {
       const res = await signInExternalBrechoGoogle(config.firebaseConfig);
       setExternalAuthEmail(res.email);
-      showNotification(`Conectado ao Firebase do Site como ${res.email || res.uid}!`, "success");
+      showNotification(`Conectado ao Firebase do Site como ${res.email || res.uid}! Puxando estoque...`, "success");
+      await handleSyncNow();
     } catch (err: any) {
-      showNotification(`Erro ao entrar no Firebase do site: ${err?.message || err}`, "error");
+      const msg = err?.message || String(err);
+      setFirebaseSyncError(msg);
+      showNotification(msg, "error");
     }
   };
 
@@ -1014,18 +1028,57 @@ Body JSON:
                   </div>
                 </div>
 
+                {firebaseSyncError && (
+                  <div className="bg-rose-500/15 border border-rose-500/40 rounded-2xl p-3.5 space-y-2.5">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <div className="text-xs text-rose-100 space-y-1">
+                        <p className="font-black text-rose-300 uppercase">Por que o Firebase bloqueou?</p>
+                        <p className="leading-relaxed">{firebaseSyncError}</p>
+                        <p className="text-[11px] text-rose-200/90">
+                          <strong>Como resolver em 10 segundos:</strong> Clique em{" "}
+                          <strong>Entrar com Google no Firebase do Site</strong> abaixo, OU use a{" "}
+                          <strong>Aba 3 (Webhook + Prompt Pronto)</strong> — onde o seu próprio site envia as peças para cá automaticamente sem depender de regra do Firebase!
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("webhook_prompt")}
+                        className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] uppercase cursor-pointer"
+                      >
+                        Usar Aba 3: Webhook + Prompt (Sem Bloqueio)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyText(
+                            "rules_prompt",
+                            `Verifique no código e no firestore.rules do meu site qual é o nome exato da coleção onde ficam as peças do brechó e garanta que a leitura pública das peças disponíveis/vendidas (ou leitura autenticada para meu e-mail) esteja liberada no firestore.rules e faça deploy das regras.`,
+                            "Prompt de liberação"
+                          )
+                        }
+                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-white/15 font-bold text-[11px] uppercase cursor-pointer"
+                      >
+                        {copiedKey === "rules_prompt" ? "Copiado!" : "Copiar Prompt p/ AI Studio do Site"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/5">
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={handleGoogleLoginSiteFirebase}
-                      className="min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs font-bold text-white flex items-center gap-2 cursor-pointer"
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 border border-sky-400/30 text-xs font-black text-white flex items-center gap-2 cursor-pointer"
                     >
-                      <LogIn className="w-4 h-4 text-sky-400" />
+                      <LogIn className="w-4 h-4 text-white" />
                       <span>
                         {externalAuthEmail
                           ? `Logado no Site: ${externalAuthEmail}`
-                          : "Entrar com Google no Firebase do Site (se exigir login)"}
+                          : "Entrar com Google no Firebase do Site"}
                       </span>
                     </button>
                   </div>

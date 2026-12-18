@@ -332,8 +332,25 @@ export async function signInExternalBrechoGoogle(
   const { app } = await getOrInitExternalBrechoFirebase(fbConfig);
   const extAuth = getAuth(app);
   const provider = new GoogleAuthProvider();
-  const cred = await signInWithPopup(extAuth, provider);
-  return { email: cred.user.email, uid: cred.user.uid };
+  try {
+    const cred = await signInWithPopup(extAuth, provider);
+    return { email: cred.user.email, uid: cred.user.uid };
+  } catch (err: any) {
+    const code = err?.code || "";
+    const msg = err?.message || String(err);
+    if (code === "auth/unauthorized-domain" || msg.includes("unauthorized-domain")) {
+      const currentHost = typeof window !== "undefined" ? window.location.hostname : "este domínio";
+      throw new Error(
+        `O Firebase do seu site bloqueou login vindo de "${currentHost}". Adicione este domínio em Firebase > Authentication > Settings > Authorized domains no projeto do seu site, OU use a Aba 3 (Webhook + Prompt AI Studio) que funciona sem precisar liberar domínio!`
+      );
+    }
+    if (code === "auth/popup-blocked" || msg.includes("popup-blocked")) {
+      throw new Error(
+        "O navegador bloqueou a janela do Google. Permita pop-ups ou use a Aba 3 (Webhook + Prompt AI Studio)."
+      );
+    }
+    throw err;
+  }
 }
 
 export function getExternalBrechoUserEmail(fbConfig: BrechoSiteFirebaseConfig): string | null {
@@ -451,17 +468,60 @@ export function normalizeExternalDocToPiece(
   };
 }
 
-export async function fetchExternalBrechoPieces(config: BrechoSiteConfig): Promise<BrechoSitePiece[]> {
-  const colName = (config.collectionName || "pieces").trim();
-  if (!colName) throw new Error("Informe o nome da coleção do Firestore no site (ex: pieces, pecas, products).");
+export async function fetchExternalBrechoPiecesWithDiscovery(
+  config: BrechoSiteConfig
+): Promise<{ pieces: BrechoSitePiece[]; resolvedCollection: string }> {
+  const primaryCol = (config.collectionName || "pieces").trim();
+  if (!primaryCol) throw new Error("Informe o nome da coleção do Firestore no site (ex: pieces, pecas, products).");
   const { db } = await getOrInitExternalBrechoFirebase(config.firebaseConfig);
-  const q = query(collection(db, colName), limit(500));
-  const snap = await getDocs(q);
-  const pieces: BrechoSitePiece[] = [];
-  snap.forEach((d) => {
-    const data = d.data() || {};
-    pieces.push(normalizeExternalDocToPiece(d.id, data, config.fieldMap));
-  });
+
+  const readCol = async (colName: string): Promise<BrechoSitePiece[]> => {
+    const q = query(collection(db, colName), limit(500));
+    const snap = await getDocs(q);
+    const list: BrechoSitePiece[] = [];
+    snap.forEach((d) => {
+      list.push(normalizeExternalDocToPiece(d.id, d.data() || {}, config.fieldMap));
+    });
+    return list;
+  };
+
+  try {
+    const pieces = await readCol(primaryCol);
+    if (pieces.length > 0) {
+      return { pieces, resolvedCollection: primaryCol };
+    }
+    // Primary readable but empty: check common fallbacks with data
+    const candidates = ["products", "pecas", "produtos", "roupas", "items", "garimpo", "catalog", "pieces"].filter(
+      (c) => c !== primaryCol
+    );
+    for (const alt of candidates) {
+      try {
+        const altPieces = await readCol(alt);
+        if (altPieces.length > 0) {
+          return { pieces: altPieces, resolvedCollection: alt };
+        }
+      } catch {}
+    }
+    return { pieces, resolvedCollection: primaryCol };
+  } catch (err: any) {
+    const msg = String(err?.message || err).toLowerCase();
+    if (msg.includes("permission") || msg.includes("insufficient")) {
+      const candidates = ["products", "pecas", "produtos", "roupas", "items", "garimpo", "catalog", "pieces"].filter(
+        (c) => c !== primaryCol
+      );
+      for (const alt of candidates) {
+        try {
+          const altPieces = await readCol(alt);
+          return { pieces: altPieces, resolvedCollection: alt };
+        } catch {}
+      }
+    }
+    throw err;
+  }
+}
+
+export async function fetchExternalBrechoPieces(config: BrechoSiteConfig): Promise<BrechoSitePiece[]> {
+  const { pieces } = await fetchExternalBrechoPiecesWithDiscovery(config);
   return pieces;
 }
 
