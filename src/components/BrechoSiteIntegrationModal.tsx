@@ -91,6 +91,8 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
   const [bulkImportText, setBulkImportText] = useState("");
   const [isSyncingNow, setIsSyncingNow] = useState(false);
   const [isGeneratingToken, setIsGeneratingToken] = useState(false);
+  const [isTestingToken, setIsTestingToken] = useState(false);
+  const [tokenTestStatus, setTokenTestStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [externalAuthEmail, setExternalAuthEmail] = useState<string | null>(null);
   const [firebaseSyncError, setFirebaseSyncError] = useState<string | null>(null);
@@ -399,8 +401,9 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
 
   const handleGenerateWebhookToken = async () => {
     setIsGeneratingToken(true);
+    setTokenTestStatus(null);
     try {
-      const storeId = config.storeSyncId || "loja_brecho";
+      const storeId = (config.storeSyncId || "compras_inteligente_pdv").trim();
       const res = await fetch("/api/brecho-site/token/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -412,7 +415,7 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
       const contentType = res.headers.get("content-type") || "";
       if (!contentType.includes("application/json")) {
         throw new Error(
-          "Este endereço publicado (hospedagem estática) não tem servidor Webhook ativo. Use a Aba 2 (Conectar Firebase do Site) — não precisa de token!"
+          "Este endereço publicado não possui backend Node ativo para gerar o token. Abra o app pelo servidor com API ativa ou use a Aba 2 (Firebase do Site)."
         );
       }
       const data = await res.json();
@@ -421,14 +424,56 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
       }
       updateConfig((prev) => ({
         ...prev,
+        syncMode: "webhook",
         storeSyncId: data.storeId,
         webhookToken: data.token
       }));
-      showNotification("Token seguro gerado aqui no PDV! Agora clique em 'Copiar Prompt' e cole no AI Studio do seu site.", "success");
+      setActiveTab("webhook_prompt");
+      setTokenTestStatus({
+        ok: true,
+        message: `Token ativo criado para a loja "${data.storeId}". Copie o X-Brecho-Token e use nas rotas /webhook e /outbound.`
+      });
+      showNotification("Token seguro X-Brecho-Token gerado e pronto para copiar! 🔑✅", "success");
     } catch (err: any) {
-      showNotification(`${err?.message || err}`, "error");
+      const msg = `${err?.message || err}`;
+      setTokenTestStatus({ ok: false, message: msg });
+      showNotification(msg, "error");
     } finally {
       setIsGeneratingToken(false);
+    }
+  };
+
+  const handleTestWebhookToken = async () => {
+    if (!config.webhookToken || !config.storeSyncId) {
+      showNotification("Clique em 'Gerar Token Seguro' primeiro.", "error");
+      return;
+    }
+    setIsTestingToken(true);
+    setTokenTestStatus(null);
+    try {
+      const res = await fetch(
+        `/api/brecho-site/outbound?storeId=${encodeURIComponent(config.storeSyncId)}`,
+        {
+          method: "GET",
+          headers: {
+            "X-Brecho-Token": config.webhookToken,
+            "X-Brecho-Store": config.storeSyncId
+          }
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Falha HTTP ${res.status}`);
+      }
+      const msg = `Conexão validada! Token aceito para a loja "${data.storeId || config.storeSyncId}" (${Array.isArray(data.updates) ? data.updates.length : 0} baixa(s) na fila).`;
+      setTokenTestStatus({ ok: true, message: msg });
+      showNotification(msg, "success");
+    } catch (err: any) {
+      const msg = err?.message || "Erro ao validar token.";
+      setTokenTestStatus({ ok: false, message: msg });
+      showNotification(msg, "error");
+    } finally {
+      setIsTestingToken(false);
     }
   };
 
@@ -657,6 +702,107 @@ Body JSON:
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5 text-left">
+          {/* Quick Token Strip — Always visible so user immediately finds "Gerar Token Seguro" & X-Brecho-Token */}
+          <div className="bg-gradient-to-r from-emerald-950/60 via-slate-950/80 to-slate-950/80 border border-emerald-500/35 rounded-2xl p-3.5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span className="text-xs font-black uppercase tracking-wider text-emerald-300">
+                    Token de Integração — Compras Inteligente PDV
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  Gere o <code className="text-emerald-300 font-mono">X-Brecho-Token</code> abaixo para autenticar{" "}
+                  <code className="text-slate-200 font-mono">POST /api/brecho-site/webhook</code> e{" "}
+                  <code className="text-slate-200 font-mono">GET /api/brecho-site/outbound</code> com o ID da loja.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleGenerateWebhookToken}
+                  disabled={isGeneratingToken}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 cursor-pointer disabled:opacity-60 active:scale-95"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>
+                    {isGeneratingToken
+                      ? "Gerando..."
+                      : config.webhookToken
+                        ? "Gerar Novo Token Seguro"
+                        : "Gerar Token Seguro"}
+                  </span>
+                </button>
+                {config.webhookToken && (
+                  <button
+                    type="button"
+                    onClick={handleTestWebhookToken}
+                    disabled={isTestingToken}
+                    className="min-h-[42px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-emerald-500/35 text-emerald-300 font-black text-xs uppercase cursor-pointer disabled:opacity-60"
+                  >
+                    {isTestingToken ? "Testando..." : "Testar Token"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {config.webhookToken && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                <div className="bg-slate-900/90 border border-white/10 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-[9px] font-black uppercase text-slate-400 block">
+                      ID da Loja (X-Brecho-Store / storeId)
+                    </span>
+                    <span className="font-mono font-bold text-white break-all">{config.storeSyncId}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyText("quick_store_id", config.storeSyncId, "ID da Loja")}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-black uppercase flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    {copiedKey === "quick_store_id" ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedKey === "quick_store_id" ? "Copiado" : "Copiar"}</span>
+                  </button>
+                </div>
+
+                <div className="bg-slate-900/90 border border-emerald-500/30 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-[9px] font-black uppercase text-emerald-400 block">
+                      X-Brecho-Token (copie e cole na sua loja)
+                    </span>
+                    <span className="font-mono font-bold text-emerald-300 break-all">{config.webhookToken}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyText("quick_token", config.webhookToken, "X-Brecho-Token")}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black uppercase flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    {copiedKey === "quick_token" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedKey === "quick_token" ? "Copiado" : "Copiar"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {tokenTestStatus && (
+              <div
+                className={`rounded-xl px-3 py-2 text-[11px] font-bold flex items-center gap-2 border ${
+                  tokenTestStatus.ok
+                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-200"
+                    : "bg-rose-500/15 border-rose-500/35 text-rose-200"
+                }`}
+              >
+                {tokenTestStatus.ok ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+                )}
+                <span>{tokenTestStatus.message}</span>
+              </div>
+            )}
+          </div>
+
           {/* TAB 1: ESTOQUE & BAIXAS */}
           {activeTab === "estoque_baixas" && (
             <div className="space-y-4">
@@ -1110,13 +1256,14 @@ Body JSON:
                   <div>
                     <h3 className="text-xs font-black uppercase text-emerald-300 flex items-center gap-1.5">
                       <KeyRound className="w-4 h-4" />
-                      Integração em Tempo Real via Prompt no Google AI Studio do Seu Site
+                      Integração em Tempo Real — Compras Inteligente PDV / Site Brechó
                     </h3>
                     <p className="text-[11px] text-slate-300 mt-0.5">
-                      O token <strong>não existe pronto no seu site</strong> — você cria clicando em{" "}
-                      <strong>Gerar Token Seguro</strong> (em servidores com backend Node). Se você usa{" "}
-                      <code className="text-amber-300">calculadoracerebro.com.br</code>, prefira a{" "}
-                      <strong>Aba 2 (Firebase do Site)</strong>, que não precisa de token!
+                      Clique em <strong>Gerar Token Seguro</strong> para criar e exibir o{" "}
+                      <code className="text-emerald-300 font-mono">X-Brecho-Token</code> validado junto com o{" "}
+                      <code className="text-white font-mono">storeId</code> nas rotas{" "}
+                      <code className="text-amber-300 font-mono">POST /api/brecho-site/webhook</code> e{" "}
+                      <code className="text-amber-300 font-mono">GET /api/brecho-site/outbound</code>.
                     </p>
                   </div>
                   <button
@@ -1125,25 +1272,51 @@ Body JSON:
                     disabled={isGeneratingToken}
                     className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase cursor-pointer shrink-0"
                   >
-                    {config.webhookToken ? "Gerar Novo Token" : "Gerar Token Seguro"}
+                    {isGeneratingToken
+                      ? "Gerando..."
+                      : config.webhookToken
+                        ? "Gerar Novo Token"
+                        : "Gerar Token Seguro"}
                   </button>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div className="bg-slate-900 p-2.5 rounded-xl border border-white/10">
-                    <span className="text-[9px] uppercase text-slate-400 font-bold block">ID da Loja (storeId):</span>
-                    <input
-                      type="text"
-                      value={config.storeSyncId}
-                      onChange={(e) => updateConfig((p) => ({ ...p, storeSyncId: e.target.value }))}
-                      className="w-full bg-transparent text-white font-mono font-bold outline-none mt-0.5"
-                    />
+                  <div className="bg-slate-900 p-2.5 rounded-xl border border-white/10 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <span className="text-[9px] uppercase text-slate-400 font-bold block">ID da Loja (storeId / X-Brecho-Store):</span>
+                      <input
+                        type="text"
+                        value={config.storeSyncId}
+                        onChange={(e) => updateConfig((p) => ({ ...p, storeSyncId: e.target.value }))}
+                        className="w-full bg-transparent text-white font-mono font-bold outline-none mt-0.5"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyText("tab_store_id", config.storeSyncId, "ID da Loja")}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-black uppercase flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      {copiedKey === "tab_store_id" ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedKey === "tab_store_id" ? "Copiado" : "Copiar"}</span>
+                    </button>
                   </div>
-                  <div className="bg-slate-900 p-2.5 rounded-xl border border-white/10">
-                    <span className="text-[9px] uppercase text-slate-400 font-bold block">Token Webhook (X-Brecho-Token):</span>
-                    <span className="font-mono font-bold text-emerald-300 break-all">
-                      {config.webhookToken || "Toque no botão verde 'GERAR TOKEN SEGURO' acima"}
-                    </span>
+                  <div className="bg-slate-900 p-2.5 rounded-xl border border-emerald-500/25 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <span className="text-[9px] uppercase text-emerald-400 font-bold block">Token Webhook (X-Brecho-Token):</span>
+                      <span className="font-mono font-bold text-emerald-300 break-all block mt-0.5">
+                        {config.webhookToken || "Toque no botão verde 'GERAR TOKEN SEGURO' acima"}
+                      </span>
+                    </div>
+                    {config.webhookToken && (
+                      <button
+                        type="button"
+                        onClick={() => copyText("tab_token", config.webhookToken, "X-Brecho-Token")}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black uppercase flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        {copiedKey === "tab_token" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedKey === "tab_token" ? "Copiado" : "Copiar"}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 

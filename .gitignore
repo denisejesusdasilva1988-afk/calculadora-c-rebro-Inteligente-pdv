@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+brecho-site-tokens.json
+brecho-site-events.json
+brecho-site-*.tmp
