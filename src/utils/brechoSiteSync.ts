@@ -380,6 +380,87 @@ function pickField(docData: Record<string, any>, preferredKey: string, fallbacks
   return { value: undefined };
 }
 
+function unwrapImageCandidate(val: any): string | undefined {
+  if (!val) return undefined;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed) return undefined;
+    if (
+      /^https?:\/\//i.test(trimmed) ||
+      /^data:image\/(jpeg|jpg|png|webp|gif|avif);base64,/i.test(trimmed)
+    ) {
+      return trimmed;
+    }
+    return undefined;
+  }
+  if (Array.isArray(val)) {
+    for (const entry of val) {
+      const found = unwrapImageCandidate(entry);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (typeof val === "object") {
+    for (const k of ["url", "src", "downloadURL", "downloadUrl", "imageUrl", "image_url", "image", "imagem", "foto", "href"]) {
+      if (val[k]) {
+        const found = unwrapImageCandidate(val[k]);
+        if (found) return found;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function extractCoverImageUrl(docData: Record<string, any>, preferredKey?: string): string | undefined {
+  if (!docData || typeof docData !== "object") return undefined;
+  const candidateKeys = [
+    preferredKey,
+    "imageUrl",
+    "image_url",
+    "coverImage",
+    "cover_image",
+    "cover",
+    "capa",
+    "fotoCapa",
+    "foto_capa",
+    "mainImage",
+    "main_image",
+    "imagemPrincipal",
+    "imagem_principal",
+    "photoUrl",
+    "photo_url",
+    "fotoUrl",
+    "foto_url",
+    "thumbnail",
+    "thumb",
+    "imagem",
+    "foto",
+    "image",
+    "photo",
+    "picture",
+    "img",
+    "imgUrl",
+    "img_url",
+    "images",
+    "imageUrls",
+    "image_urls",
+    "fotos",
+    "photos",
+    "imagens",
+    "media",
+    "gallery",
+    "galeria",
+    "pictures",
+    "url"
+  ].filter(Boolean) as string[];
+
+  for (const key of candidateKeys) {
+    const found = unwrapImageCandidate(docData[key]);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 export function normalizeExternalDocToPiece(
   docId: string,
   docData: Record<string, any>,
@@ -403,7 +484,7 @@ export function normalizeExternalDocToPiece(
   const skuPick = pickField(docData, fieldMap.sku, ["sku", "code", "codigo", "quickCode", "ref"]);
   const brandPick = pickField(docData, fieldMap.brand, ["brand", "marca"]);
   const condPick = pickField(docData, fieldMap.condition, ["condition", "estado", "conservacao"]);
-  const imgPick = pickField(docData, fieldMap.imageUrl, ["imageUrl", "image_url", "imagem", "foto", "image", "photoUrl", "url"]);
+  const extractedImageUrl = extractCoverImageUrl(docData, fieldMap.imageUrl);
   const payPick = pickField(docData, fieldMap.paymentMethod, ["paymentMethod", "payment_method", "formaPagamento", "pagamento"]);
   const custPick = pickField(docData, fieldMap.customerName, ["customerName", "customer_name", "cliente", "comprador", "buyer"]);
 
@@ -470,7 +551,7 @@ export function normalizeExternalDocToPiece(
     paymentMethod: payPick.value ? String(payPick.value).trim().toLowerCase() : "pix",
     customerName: custPick.value ? String(custPick.value).trim() : undefined,
     soldAt: isSold ? soldAtStr || new Date().toISOString() : undefined,
-    imageUrl: imgPick.value ? String(imgPick.value).trim() : undefined,
+    imageUrl: extractedImageUrl,
     source: "site",
     updatedAt: new Date().toISOString(),
     rawStatusKey,
@@ -968,8 +1049,10 @@ export function reconcileBrechoSiteWithStore(params: {
       costAdded += piece.buyCost;
     }
 
+    const resolvedImageUrl = piece.imageUrl || pdvProd?.imageUrl || garimpoItem?.imageUrl || undefined;
     mergedPieces.push({
       ...piece,
+      imageUrl: resolvedImageUrl,
       quantity: pieceQty,
       status: effectiveStatus,
       source

@@ -5756,30 +5756,8 @@ export default function App() {
     }
   };
 
-  // Automatic cleanup check on mount (once history is loaded)
-  const cleanupCheckedRef = useRef(false);
-  useEffect(() => {
-    if (cleanupCheckedRef.current) return;
-
-    // Wait for history to be likely loaded
-    const timeout = setTimeout(() => {
-      const allLists = [...history, ...localHistory];
-      if (allLists.length > 0) {
-        const thirtyDaysAgo = new Date();
-        thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-        const hasOld = allLists.some(
-          (l) => getListDate(l.data) < thirtyDaysAgo,
-        );
-
-        if (hasOld) {
-          cleanupOldLists();
-          cleanupCheckedRef.current = true;
-        }
-      }
-    }, 3000); // Give it some time to load from Firebase/Local
-
-    return () => clearTimeout(timeout);
-  }, [history, localHistory]);
+  // Automatic old-list cleanup popup removed so it never interrupts the user.
+  // Users can still clean old lists manually via the button in Histórico.
 
   const formatCurrency = useCallback((val: number) => {
     try {

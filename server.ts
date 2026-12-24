@@ -1589,10 +1589,46 @@ async function startServer() {
 
     const quantity = isSold ? 0 : Math.max(1, parsedQty ?? 1);
 
-    const imgStr = typeof (raw.imageUrl ?? raw.image_url ?? raw.imagem ?? raw.foto) === "string"
-      ? String(raw.imageUrl ?? raw.image_url ?? raw.imagem ?? raw.foto).trim().slice(0, 600)
-      : "";
-    const safeImageUrl = imgStr.startsWith("https://") || imgStr.startsWith("http://") ? imgStr : "";
+    const unwrapImg = (val: any): string => {
+      if (!val) return "";
+      if (typeof val === "string") {
+        const trimmed = val.trim();
+        if (/^https?:\/\//i.test(trimmed) && trimmed.length <= 2048) return trimmed;
+        if (/^data:image\/(jpeg|jpg|png|webp|gif|avif);base64,/i.test(trimmed) && trimmed.length <= 250000) return trimmed;
+        return "";
+      }
+      if (Array.isArray(val)) {
+        for (const item of val.slice(0, 10)) {
+          const found = unwrapImg(item);
+          if (found) return found;
+        }
+        return "";
+      }
+      if (typeof val === "object") {
+        for (const k of ["url", "src", "downloadURL", "downloadUrl", "imageUrl", "image_url", "image", "imagem", "foto", "href"]) {
+          if (val[k]) {
+            const found = unwrapImg(val[k]);
+            if (found) return found;
+          }
+        }
+      }
+      return "";
+    };
+    let safeImageUrl = "";
+    for (const k of [
+      "imageUrl", "image_url", "coverImage", "cover_image", "cover", "capa",
+      "fotoCapa", "foto_capa", "mainImage", "main_image", "imagemPrincipal",
+      "photoUrl", "photo_url", "fotoUrl", "foto_url", "thumbnail", "thumb",
+      "imagem", "foto", "image", "photo", "picture", "img", "imgUrl", "img_url",
+      "images", "imageUrls", "image_urls", "fotos", "photos", "imagens", "media",
+      "gallery", "galeria", "pictures", "url"
+    ]) {
+      const candidate = unwrapImg(raw[k]);
+      if (candidate) {
+        safeImageUrl = candidate;
+        break;
+      }
+    }
 
     return {
       externalId,

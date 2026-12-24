@@ -1516,6 +1516,23 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
   const [activeReturnTransaction, setActiveReturnTransaction] = useState<PDVTransaction | null>(null);
   const [isReturnModalOpen, setIsReturnModalOpen] = useState<boolean>(false);
   const [isBrechoSiteIntegrationOpen, setIsBrechoSiteIntegrationOpen] = useState<boolean>(false);
+  const [dismissedIsolationNiches, setDismissedIsolationNiches] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem("pdv_dismiss_isolation_banners_v1");
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+  const handleDismissIsolationBanner = useCallback((nicheKey: string) => {
+    setDismissedIsolationNiches((prev) => {
+      const next = { ...prev, [nicheKey]: true };
+      try {
+        localStorage.setItem("pdv_dismiss_isolation_banners_v1", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
 
   // --- PDV Operational Modes ---
   // "venda" index = Interactive POS Catalog / Cart
@@ -4853,6 +4870,10 @@ export const PDVModule: React.FC<PDVModuleProps> = React.memo(({
   // --- SEGREGATION & CLEANUP HELPER (PURGE ITEMS FROM OTHER NICHES ACCIDENTALLY SYNCED) ---
   const foreignProductsList = useMemo(() => {
     return customProducts.filter(p => {
+      // Never flag products synced from the connected Loja Online / Compras Inteligentes PDV
+      if (p.externalSiteId || String(p.id || "").startsWith("brecho_site_")) {
+        return false;
+      }
       // If product has niche explicitly set and it does NOT match current selectedNiche
       if (p.niche && p.niche !== selectedNiche) {
         return true;
@@ -21622,9 +21643,9 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
       )}
 
       {/* ISOLAMENTO DE DADOS E EMPRESAS: AVISO SE HOUVER PRODUTOS DE OUTRO NICHO/EMPRESA */}
-      {foreignProductsList.length > 0 && (
-        <div className="mb-4 max-w-4xl mx-auto w-full bg-amber-950/40 border border-amber-500/40 rounded-2xl p-4 text-amber-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xl text-left">
-          <div className="flex items-start gap-3">
+      {foreignProductsList.length > 0 && !dismissedIsolationNiches[selectedNiche] && (
+        <div className="mb-4 max-w-4xl mx-auto w-full bg-amber-950/40 border border-amber-500/40 rounded-2xl p-4 text-amber-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xl text-left relative">
+          <div className="flex items-start gap-3 pr-8 sm:pr-0">
             <div className="p-2 bg-amber-500/20 border border-amber-500/30 rounded-xl text-amber-400 shrink-0">
               <ShieldAlert className="w-5 h-5" />
             </div>
@@ -21633,17 +21654,36 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                 Isolamento de Contas e Empresas ({foreignProductsList.length} itens de outro segmento detectados)
               </p>
               <p className="text-[11px] text-amber-200/90 mt-0.5 leading-relaxed">
-                Detectamos produtos que pertencem a outro segmento ({foreignProductsList.slice(0, 3).map(p => p.name).join(", ")}{foreignProductsList.length > 3 ? "..." : ""}). Clique abaixo para limpá-los e manter o estoque desta empresa ({selectedNiche.replace("_", " ").toUpperCase()}) 100% isolado e privativo!
+                Detectamos produtos que pertencem a outro segmento ({foreignProductsList.slice(0, 3).map(p => p.name).join(", ")}{foreignProductsList.length > 3 ? "..." : ""}). Se quiser mantê-los, basta fechar este aviso.
               </p>
             </div>
           </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
+            <button
+              type="button"
+              onClick={() => handleDismissIsolationBanner(selectedNiche)}
+              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-amber-100 border border-amber-500/30 font-black text-xs uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
+            >
+              <X className="w-4 h-4" />
+              Manter e Fechar
+            </button>
+            <button
+              type="button"
+              onClick={handlePurgeForeignProducts}
+              className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase tracking-wider rounded-xl transition-all shadow-lg cursor-pointer flex items-center gap-1.5"
+            >
+              <Trash2 className="w-4 h-4" />
+              Remover Desta Empresa
+            </button>
+          </div>
           <button
             type="button"
-            onClick={handlePurgeForeignProducts}
-            className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase tracking-wider rounded-xl transition-all shadow-lg shrink-0 cursor-pointer flex items-center gap-1.5"
+            onClick={() => handleDismissIsolationBanner(selectedNiche)}
+            aria-label="Fechar aviso de isolamento"
+            title="Fechar aviso"
+            className="sm:hidden absolute top-3 right-3 p-1.5 rounded-lg bg-slate-900/80 text-amber-200 hover:text-white cursor-pointer"
           >
-            <Trash2 className="w-4 h-4" />
-            Remover Desta Empresa 🧹
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}

@@ -104,6 +104,8 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
   const [isEditingPromoBanner, setIsEditingPromoBanner] = useState(false);
   const [promoUrlInput, setPromoUrlInput] = useState("");
   const [promoWhatsappInput, setPromoWhatsappInput] = useState("");
+  const [failedImgKeys, setFailedImgKeys] = useState<Record<string, boolean>>({});
+  const [previewImage, setPreviewImage] = useState<{ url: string; name: string } | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -1136,15 +1138,33 @@ Body JSON:
                           <tr key={`${piece.source}_${piece.externalId}`} className="hover:bg-white/[0.03]">
                             <td className="p-3">
                               <div className="flex items-center gap-2.5">
-                                {piece.imageUrl ? (
-                                  <img
-                                    src={piece.imageUrl}
-                                    alt={piece.name}
-                                    className="w-9 h-9 rounded-lg object-cover border border-white/10 shrink-0"
-                                  />
+                                {piece.imageUrl && !failedImgKeys[`${piece.source}_${piece.externalId}`] ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewImage({ url: piece.imageUrl!, name: piece.name })}
+                                    title="Toque para ampliar a foto da peça"
+                                    className="w-12 h-12 rounded-xl overflow-hidden border border-pink-500/30 hover:border-pink-400 shrink-0 cursor-pointer bg-slate-950"
+                                  >
+                                    <img
+                                      src={piece.imageUrl}
+                                      alt={piece.name}
+                                      referrerPolicy="no-referrer"
+                                      loading="lazy"
+                                      onError={() =>
+                                        setFailedImgKeys((prev) => ({
+                                          ...prev,
+                                          [`${piece.source}_${piece.externalId}`]: true
+                                        }))
+                                      }
+                                      className="w-full h-full object-cover"
+                                    />
+                                  </button>
                                 ) : (
-                                  <div className="w-9 h-9 rounded-lg bg-pink-500/10 border border-pink-500/20 flex items-center justify-center shrink-0">
-                                    <Shirt className="w-4 h-4 text-pink-400" />
+                                  <div
+                                    title="Esta peça veio sem foto do site (envie imageUrl ou images[0] na integração)"
+                                    className="w-12 h-12 rounded-xl bg-pink-500/10 border border-pink-500/20 flex items-center justify-center shrink-0"
+                                  >
+                                    <Shirt className="w-5 h-5 text-pink-400" />
                                   </div>
                                 )}
                                 <div>
@@ -1662,6 +1682,38 @@ Body JSON:
           )}
         </div>
       </div>
+
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-[120] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div
+            className="relative max-w-md w-full bg-slate-900 border border-pink-500/40 rounded-3xl overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-white/10">
+              <p className="text-xs font-black text-white truncate">{previewImage.name}</p>
+              <button
+                type="button"
+                onClick={() => setPreviewImage(null)}
+                aria-label="Fechar foto"
+                className="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-white flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="bg-slate-950 flex items-center justify-center p-3">
+              <img
+                src={previewImage.url}
+                alt={previewImage.name}
+                referrerPolicy="no-referrer"
+                className="max-h-[70dvh] w-auto rounded-2xl object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

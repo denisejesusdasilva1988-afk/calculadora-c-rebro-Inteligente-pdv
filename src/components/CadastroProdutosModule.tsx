@@ -609,6 +609,24 @@ export function CadastroProdutosModule({
     savePersistedString("pdv_reg_active_tab_v1", activeTab);
   }, [activeTab]);
 
+  const [dismissedIsolationNiches, setDismissedIsolationNiches] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem("pdv_dismiss_isolation_banners_v1");
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+  const handleDismissIsolationBanner = () => {
+    setDismissedIsolationNiches((prev) => {
+      const next = { ...prev, [selectedNiche]: true };
+      try {
+        localStorage.setItem("pdv_dismiss_isolation_banners_v1", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
   // Bulk delete & in-app confirmation modal (never blocked by iframe window.confirm)
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIdsToDelete, setSelectedIdsToDelete] = useState<string[]>([]);
@@ -2470,14 +2488,14 @@ export function CadastroProdutosModule({
       </div>
 
       {/* PURGE FOREIGN PRODUCTS BANNER IF LEAK DETECTED */}
-      {foreignProductsCount > 0 && onPurgeForeignProducts && (
-        <div className="bg-amber-950/40 border border-amber-500/40 rounded-2xl p-4 text-amber-100 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl">
-          <div className="flex items-start gap-3">
+      {foreignProductsCount > 0 && onPurgeForeignProducts && !dismissedIsolationNiches[selectedNiche] && (
+        <div className="bg-amber-950/40 border border-amber-500/40 rounded-2xl p-4 text-amber-100 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl relative">
+          <div className="flex items-start gap-3 pr-8 md:pr-0">
             <div className="p-2.5 bg-amber-500/20 border border-amber-500/30 rounded-xl text-amber-400 shrink-0">
               <ShieldAlert className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-black uppercase tracking-wider text-amber-300">
                   Aviso de Isolamento de Empresa ({foreignProductsCount} itens de outro segmento detectados)
                 </span>
@@ -2486,17 +2504,36 @@ export function CadastroProdutosModule({
                 </span>
               </div>
               <p className="text-xs text-amber-200/90 mt-1 leading-relaxed">
-                Foram identificados {foreignProductsCount} produtos pertencentes a outro segmento ({foreignProductsSampleNames?.join(", ") || "outros ramos"}) no estoque desta empresa ({selectedNiche.replace("_", " ").toUpperCase()}). Deseja limpá-los agora para manter o estoque 100% exclusivo deste negócio?
+                Foram identificados {foreignProductsCount} produtos pertencentes a outro segmento ({foreignProductsSampleNames?.join(", ") || "outros ramos"}) no estoque desta empresa ({selectedNiche.replace("_", " ").toUpperCase()}). Se quiser mantê-los, clique em Manter e Fechar.
               </p>
             </div>
           </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleDismissIsolationBanner}
+              className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-amber-100 border border-amber-500/30 font-black text-xs uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center gap-2"
+            >
+              <X className="w-4 h-4" />
+              Manter e Fechar
+            </button>
+            <button
+              type="button"
+              onClick={onPurgeForeignProducts}
+              className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase tracking-wider rounded-xl transition-all shadow-lg cursor-pointer flex items-center gap-2"
+            >
+              <Trash2 className="w-4 h-4" />
+              Remover e Isolar Estoque
+            </button>
+          </div>
           <button
             type="button"
-            onClick={onPurgeForeignProducts}
-            className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase tracking-wider rounded-xl transition-all shadow-lg shrink-0 cursor-pointer flex items-center gap-2"
+            onClick={handleDismissIsolationBanner}
+            aria-label="Fechar aviso de isolamento"
+            title="Fechar aviso"
+            className="md:hidden absolute top-3 right-3 p-1.5 rounded-lg bg-slate-900/80 text-amber-200 hover:text-white cursor-pointer"
           >
-            <Trash2 className="w-4 h-4" />
-            Remover e Isolar Estoque Desta Empresa 🧹
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
