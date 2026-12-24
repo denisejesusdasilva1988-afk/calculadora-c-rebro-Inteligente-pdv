@@ -1568,37 +1568,80 @@ async function startServer() {
       return 0;
     };
 
-    const statusRaw = String(raw.status ?? (raw.vendido === true || raw.sold === true ? "sold" : "available"))
+    const statusRaw = String(raw.status ?? (raw.vendido === true || raw.sold === true || raw.is_sold === true ? "sold" : "available"))
       .trim()
       .toLowerCase();
+    const rawQtyInput = raw.quantity ?? raw.qty ?? raw.quantidade ?? raw.qtd ?? raw.stock ?? raw.estoque ?? raw.stockQty ?? raw.availableQty ?? raw.unidades;
+    const parsedQty = rawQtyInput !== undefined && rawQtyInput !== null && rawQtyInput !== ""
+      ? Math.max(0, Math.min(100000, Math.floor(toNum(rawQtyInput))))
+      : undefined;
+
     const isSold =
       ["sold", "vendido", "vendida", "esgotado", "indisponivel", "true"].includes(statusRaw) ||
       raw.vendido === true ||
+      raw.vendida === true ||
       raw.sold === true ||
-      raw.disponivel === false;
+      raw.isSold === true ||
+      raw.is_sold === true ||
+      raw.disponivel === false ||
+      raw.available === false ||
+      (parsedQty !== undefined && parsedQty <= 0);
 
-    const imgStr = typeof (raw.imageUrl ?? raw.imagem ?? raw.foto) === "string"
-      ? String(raw.imageUrl ?? raw.imagem ?? raw.foto).trim().slice(0, 600)
+    const quantity = isSold ? 0 : Math.max(1, parsedQty ?? 1);
+
+    const imgStr = typeof (raw.imageUrl ?? raw.image_url ?? raw.imagem ?? raw.foto) === "string"
+      ? String(raw.imageUrl ?? raw.image_url ?? raw.imagem ?? raw.foto).trim().slice(0, 600)
       : "";
     const safeImageUrl = imgStr.startsWith("https://") || imgStr.startsWith("http://") ? imgStr : "";
 
     return {
       externalId,
-      sku: raw.sku || raw.codigo ? String(raw.sku ?? raw.codigo).trim().slice(0, 64) : undefined,
+      sku: raw.sku || raw.codigo || raw.code ? String(raw.sku ?? raw.codigo ?? raw.code).trim().slice(0, 64) : undefined,
       name,
       size: raw.size || raw.tamanho ? String(raw.size ?? raw.tamanho).trim().slice(0, 32) : "Único",
       brand: raw.brand || raw.marca ? String(raw.brand ?? raw.marca).trim().slice(0, 80) : undefined,
       condition: raw.condition || raw.estado ? String(raw.condition ?? raw.estado).trim().slice(0, 64) : "Excelente",
-      buyCost: toNum(raw.buyCost ?? raw.costPrice ?? raw.custo ?? 0),
-      salePrice: toNum(raw.salePrice ?? raw.price ?? raw.preco ?? raw.valor ?? 0),
+      buyCost: toNum(
+        raw.buyCost ??
+          raw.buy_cost ??
+          raw.costPrice ??
+          raw.cost_price ??
+          raw.cost ??
+          raw.custo ??
+          raw.precoCusto ??
+          raw.preco_custo ??
+          raw.valorCompra ??
+          raw.valor_compra ??
+          raw.valorCusto ??
+          raw.valor_custo ??
+          raw.custoUnitario ??
+          raw.custo_unitario ??
+          raw.custoCompra ??
+          raw.custo_compra ??
+          0
+      ),
+      salePrice: toNum(
+        raw.salePrice ??
+          raw.sale_price ??
+          raw.price ??
+          raw.preco ??
+          raw.precoVenda ??
+          raw.preco_venda ??
+          raw.valor ??
+          raw.valorVenda ??
+          raw.valor_venda ??
+          raw.appraisedPrice ??
+          0
+      ),
+      quantity,
       status: isSold ? ("sold" as const) : ("available" as const),
-      paymentMethod: raw.paymentMethod || raw.formaPagamento
-        ? String(raw.paymentMethod ?? raw.formaPagamento).trim().toLowerCase().slice(0, 32)
+      paymentMethod: raw.paymentMethod || raw.payment_method || raw.formaPagamento
+        ? String(raw.paymentMethod ?? raw.payment_method ?? raw.formaPagamento).trim().toLowerCase().slice(0, 32)
         : "pix",
-      customerName: raw.customerName || raw.cliente
-        ? String(raw.customerName ?? raw.cliente).trim().slice(0, 120)
+      customerName: raw.customerName || raw.customer_name || raw.cliente
+        ? String(raw.customerName ?? raw.customer_name ?? raw.cliente).trim().slice(0, 120)
         : undefined,
-      soldAt: isSold ? String(raw.soldAt || new Date().toISOString()).slice(0, 64) : undefined,
+      soldAt: isSold ? String(raw.soldAt || raw.sold_at || raw.vendidoEm || new Date().toISOString()).slice(0, 64) : undefined,
       imageUrl: safeImageUrl || undefined,
       source: "site" as const,
       updatedAt: new Date().toISOString()
@@ -1785,10 +1828,20 @@ async function startServer() {
 
     const dbEvents = readJsonSafe<Record<string, { incoming: any[]; outbound: any[] }>>(BRECHO_EVENTS_FILE, {});
     const storeBucket = hasOwn(dbEvents, auth.storeId) ? dbEvents[auth.storeId] : { incoming: [], outbound: [] };
-    storeBucket.outbound = [...(storeBucket.outbound || []).slice(-199), ...sanitized];
+    const existingOutbound = Array.isArray(storeBucket.outbound) ? storeBucket.outbound : [];
+    const byKey = new Map<string, any>();
+    existingOutbound.forEach((item: any) => {
+      const k = String(item.externalId || item.sku || item.name || item.id);
+      byKey.set(k, item);
+    });
+    sanitized.forEach((item: any) => {
+      const k = String(item.externalId || item.sku || item.name || item.id);
+      byKey.set(k, item);
+    });
+    storeBucket.outbound = Array.from(byKey.values()).slice(-200);
     dbEvents[auth.storeId] = storeBucket;
     writeJsonSafe(BRECHO_EVENTS_FILE, dbEvents);
-    return res.json({ success: true, storeId: auth.storeId, queued: sanitized.length });
+    return res.json({ success: true, storeId: auth.storeId, queued: sanitized.length, totalPending: storeBucket.outbound.length });
   });
 
   app.get("/api/brecho-site/outbound", (req, res) => {

@@ -67,6 +67,7 @@ export interface BrechoSitePiece {
   condition?: string;
   buyCost: number;
   salePrice: number;
+  quantity?: number;
   status: "available" | "sold";
   paymentMethod?: string;
   customerName?: string;
@@ -386,18 +387,23 @@ export function normalizeExternalDocToPiece(
     "name", "nome", "title", "titulo", "peca", "produto", "descricao", "description"
   ]);
   const pricePick = pickField(docData, fieldMap.price, [
-    "price", "preco", "valor", "salePrice", "precoVenda", "valorVenda", "appraisedPrice"
+    "price", "preco", "precoVenda", "preco_venda", "valor", "salePrice", "sale_price", "valorVenda", "valor_venda", "appraisedPrice"
   ]);
   const costPick = pickField(docData, fieldMap.cost, [
-    "buyCost", "costPrice", "cost", "custo", "precoCusto", "valorCompra"
+    "buyCost", "buy_cost", "costPrice", "cost_price", "cost", "custo",
+    "precoCusto", "preco_custo", "valorCompra", "valor_compra",
+    "valorCusto", "valor_custo", "custoUnitario", "custo_unitario", "custoCompra", "custo_compra"
+  ]);
+  const qtyPick = pickField(docData, "quantity", [
+    "quantity", "qty", "quantidade", "qtd", "stock", "estoque", "stockQty", "availableQty", "unidades"
   ]);
   const sizePick = pickField(docData, fieldMap.size, ["size", "tamanho", "tam", "medida"]);
   const skuPick = pickField(docData, fieldMap.sku, ["sku", "code", "codigo", "quickCode", "ref"]);
   const brandPick = pickField(docData, fieldMap.brand, ["brand", "marca"]);
   const condPick = pickField(docData, fieldMap.condition, ["condition", "estado", "conservacao"]);
-  const imgPick = pickField(docData, fieldMap.imageUrl, ["imageUrl", "imagem", "foto", "image", "photoUrl", "url"]);
-  const payPick = pickField(docData, fieldMap.paymentMethod, ["paymentMethod", "formaPagamento", "pagamento"]);
-  const custPick = pickField(docData, fieldMap.customerName, ["customerName", "cliente", "comprador", "buyer"]);
+  const imgPick = pickField(docData, fieldMap.imageUrl, ["imageUrl", "image_url", "imagem", "foto", "image", "photoUrl", "url"]);
+  const payPick = pickField(docData, fieldMap.paymentMethod, ["paymentMethod", "payment_method", "formaPagamento", "pagamento"]);
+  const custPick = pickField(docData, fieldMap.customerName, ["customerName", "customer_name", "cliente", "comprador", "buyer"]);
 
   const soldTokens = (fieldMap.soldValues || "sold,vendido,vendida,esgotado,indisponivel,true")
     .split(",")
@@ -418,7 +424,7 @@ export function normalizeExternalDocToPiece(
     }
   }
 
-  for (const boolKey of ["vendido", "vendida", "sold", "isSold"]) {
+  for (const boolKey of ["vendido", "vendida", "sold", "isSold", "is_sold"]) {
     if (typeof docData[boolKey] === "boolean") {
       rawBoolSoldKey = boolKey;
       if (docData[boolKey] === true) isSold = true;
@@ -431,14 +437,14 @@ export function normalizeExternalDocToPiece(
   if (typeof docData.available === "boolean" && docData.available === false) {
     isSold = true;
   }
-  if (typeof docData.stock === "number" && docData.stock <= 0) {
-    isSold = true;
-  }
-  if (typeof docData.estoque === "number" && docData.estoque <= 0) {
-    isSold = true;
-  }
 
-  const soldAtRaw = docData.soldAt || docData.vendidoEm || docData.dataVenda || docData.updatedAt;
+  const parsedQtyRaw = qtyPick.value !== undefined ? Math.max(0, Math.floor(normalizeBrPrice(String(qtyPick.value)))) : undefined;
+  if (parsedQtyRaw !== undefined && parsedQtyRaw <= 0) {
+    isSold = true;
+  }
+  const quantity = isSold ? 0 : Math.max(1, parsedQtyRaw ?? 1);
+
+  const soldAtRaw = docData.soldAt || docData.sold_at || docData.vendidoEm || docData.dataVenda || docData.updatedAt;
   let soldAtStr: string | undefined;
   if (soldAtRaw) {
     if (typeof soldAtRaw?.toDate === "function") {
@@ -457,6 +463,7 @@ export function normalizeExternalDocToPiece(
     condition: condPick.value ? String(condPick.value).trim() : "Excelente",
     buyCost: normalizeBrPrice(costPick.value),
     salePrice: normalizeBrPrice(pricePick.value),
+    quantity,
     status: isSold ? "sold" : "available",
     paymentMethod: payPick.value ? String(payPick.value).trim().toLowerCase() : "pix",
     customerName: custPick.value ? String(custPick.value).trim() : undefined,
@@ -837,6 +844,7 @@ export function reconcileBrechoSiteWithStore(params: {
     }
 
     // 1. Sync into PDV Products & Stock (isolated to niche "brecho")
+    const pieceQty = effectiveStatus === "sold" ? 0 : Math.max(1, Number(piece.quantity) || 1);
     const productId = pdvProd?.id || `brecho_site_${piece.externalId}`;
     if (pIdx < 0) {
       nextProducts.unshift({
@@ -851,13 +859,13 @@ export function reconcileBrechoSiteWithStore(params: {
         description: piece.condition ? `Estado: ${piece.condition}` : "Sincronizado do Site Brechó",
         quickCode: piece.sku || "",
         imageUrl: piece.imageUrl || "",
-        isSinglePiece: true,
+        isSinglePiece: pieceQty <= 1,
         externalSiteId: piece.externalId,
         siteSyncedAt: new Date().toISOString()
       });
       nextStock[productId] = {
         costPrice: piece.buyCost,
-        stockQty: effectiveStatus === "sold" ? 0 : 1,
+        stockQty: pieceQty,
         minStockAlert: 1,
         salesCount: effectiveStatus === "sold" ? 1 : 0
       };
@@ -871,14 +879,14 @@ export function reconcileBrechoSiteWithStore(params: {
         size: piece.size || nextProducts[pIdx].size,
         brand: piece.brand || nextProducts[pIdx].brand,
         imageUrl: piece.imageUrl || nextProducts[pIdx].imageUrl,
-        isSinglePiece: true,
+        isSinglePiece: pieceQty <= 1,
         externalSiteId: piece.externalId
       };
-      const existingStock = nextStock[productId] || { stockQty: 1, salesCount: 0, minStockAlert: 1 };
+      const existingStock = nextStock[productId] || { stockQty: pieceQty, salesCount: 0, minStockAlert: 1 };
       nextStock[productId] = {
         ...existingStock,
         costPrice: piece.buyCost > 0 ? piece.buyCost : existingStock.costPrice,
-        stockQty: effectiveStatus === "sold" ? 0 : Math.max(1, existingStock.stockQty || 1),
+        stockQty: effectiveStatus === "sold" ? 0 : pieceQty,
         salesCount: effectiveStatus === "sold" ? Math.max(1, existingStock.salesCount || 0) : (existingStock.salesCount || 0)
       };
     }
@@ -960,6 +968,7 @@ export function reconcileBrechoSiteWithStore(params: {
 
     mergedPieces.push({
       ...piece,
+      quantity: pieceQty,
       status: effectiveStatus,
       source
     });
@@ -970,7 +979,8 @@ export function reconcileBrechoSiteWithStore(params: {
     .filter((p) => p.niche === "brecho" && !p.externalSiteId)
     .forEach((p) => {
       const st = nextStock[p.id];
-      const isSold = st ? (st.stockQty || 0) <= 0 && (st.salesCount || 0) > 0 : false;
+      const rawQty = st ? Number(st.stockQty ?? 1) : 1;
+      const isSold = st ? rawQty <= 0 && (st.salesCount || 0) > 0 : false;
       mergedPieces.push({
         externalId: p.id,
         sku: p.quickCode || p.barcode,
@@ -979,6 +989,7 @@ export function reconcileBrechoSiteWithStore(params: {
         brand: p.brand,
         buyCost: Number(p.costPrice ?? st?.costPrice ?? 0) || 0,
         salePrice: Number(p.price) || 0,
+        quantity: isSold ? 0 : Math.max(1, rawQty),
         status: isSold ? "sold" : "available",
         imageUrl: p.imageUrl,
         source: "pdv"

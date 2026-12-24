@@ -301,6 +301,7 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
 
       // 3. Push counter sales back to site if autoMarkSoldOnSite is active
       let pushedToSiteCount = 0;
+      let queuedWebhookCount = 0;
       if (activeConfig.autoMarkSoldOnSite && result.piecesPendingSiteSold.length > 0) {
         if (activeConfig.firebaseConfig.projectId && activeConfig.firebaseConfig.apiKey) {
           for (const p of result.piecesPendingSiteSold) {
@@ -314,7 +315,7 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
         }
         if (activeConfig.webhookToken && activeConfig.storeSyncId) {
           try {
-            await fetch("/api/brecho-site/outbound", {
+            const outRes = await fetch("/api/brecho-site/outbound", {
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
@@ -331,11 +332,18 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
                 }))
               })
             });
+            if (outRes.ok) {
+              queuedWebhookCount = result.piecesPendingSiteSold.length;
+            }
           } catch {}
         }
       }
 
-      const summary = `${result.mergedPieces.length} peças conferidas • ${result.newSalesCount} baixa(s) contábil • ${pushedToSiteCount} atualizada(s) no site`;
+      const pendingNote =
+        queuedWebhookCount > pushedToSiteCount
+          ? ` • ${queuedWebhookCount} na fila p/ site (toque em "Sincronizar PDV" na loja)`
+          : "";
+      const summary = `${result.mergedPieces.length} peças conferidas • ${result.newSalesCount} baixa(s) contábil • ${pushedToSiteCount} atualizada(s) no site${pendingNote}`;
       updateConfig((prev) => ({
         ...prev,
         lastSyncAt: new Date().toLocaleString("pt-BR"),
@@ -566,11 +574,30 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
 
   const counts = useMemo(() => {
     const total = pieces.length;
-    const available = pieces.filter((p) => p.status === "available").length;
-    const sold = pieces.filter((p) => p.status === "sold").length;
-    const stockCost = pieces.filter((p) => p.status === "available").reduce((a, b) => a + (b.buyCost || 0), 0);
-    const stockRetail = pieces.filter((p) => p.status === "available").reduce((a, b) => a + (b.salePrice || 0), 0);
-    return { total, available, sold, stockCost, stockRetail };
+    const availableItems = pieces.filter((p) => p.status === "available");
+    const soldItems = pieces.filter((p) => p.status === "sold");
+    const available = availableItems.length;
+    const sold = soldItems.length;
+    const availableUnits = availableItems.reduce((sum, p) => sum + Math.max(1, Number(p.quantity) || 1), 0);
+    const stockCost = availableItems.reduce((sum, p) => sum + (p.buyCost || 0) * Math.max(1, Number(p.quantity) || 1), 0);
+    const stockRetail = availableItems.reduce((sum, p) => sum + (p.salePrice || 0) * Math.max(1, Number(p.quantity) || 1), 0);
+    const totalSoldValue = soldItems.reduce((sum, p) => sum + (p.salePrice || 0), 0);
+    const soldWithCost = soldItems.filter((p) => (p.buyCost || 0) > 0);
+    const soldCostInvested = soldWithCost.reduce((sum, p) => sum + (p.buyCost || 0), 0);
+    const soldGrossProfit = soldWithCost.reduce((sum, p) => sum + ((p.salePrice || 0) - (p.buyCost || 0)), 0);
+    const missingCostCount = pieces.filter((p) => !(p.buyCost > 0)).length;
+    return {
+      total,
+      available,
+      availableUnits,
+      sold,
+      stockCost,
+      stockRetail,
+      totalSoldValue,
+      soldCostInvested,
+      soldGrossProfit,
+      missingCostCount
+    };
   }, [pieces]);
 
   const filteredPieces = useMemo(() => {
@@ -806,29 +833,47 @@ Body JSON:
           {/* TAB 1: ESTOQUE & BAIXAS */}
           {activeTab === "estoque_baixas" && (
             <div className="space-y-4">
-              {/* Summary KPIs */}
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
+              {/* Summary KPIs — Espelhados 1:1 com Compras Inteligente PDV (incluindo unidades reais e lucro só c/ custo) */}
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
                 <div className="bg-slate-950/70 border border-white/10 rounded-2xl p-3">
-                  <span className="text-[9px] font-black uppercase text-slate-400 block">Total de Peças</span>
+                  <span className="text-[9px] font-black uppercase text-slate-400 block">Na Vitrine / Total</span>
                   <span className="text-xl font-black text-white font-mono">{counts.total}</span>
+                  <span className="text-[10px] text-slate-400 block mt-0.5">
+                    {counts.available} disp. · {counts.sold} vend.
+                  </span>
+                </div>
+                <div className="bg-slate-950/70 border border-amber-500/25 rounded-2xl p-3">
+                  <span className="text-[9px] font-black uppercase text-amber-400 block">Valor em Estoque</span>
+                  <span className="text-base sm:text-lg font-black text-amber-300 font-mono">{formatCurrency(counts.stockRetail)}</span>
+                  <span className="text-[10px] text-slate-400 block mt-0.5">
+                    {counts.availableUnits} peça(s)/un. · Custo: {formatCurrency(counts.stockCost)}
+                  </span>
                 </div>
                 <div className="bg-slate-950/70 border border-emerald-500/25 rounded-2xl p-3">
-                  <span className="text-[9px] font-black uppercase text-emerald-400 block">Disponíveis (Estoque)</span>
-                  <span className="text-xl font-black text-emerald-300 font-mono">{counts.available}</span>
+                  <span className="text-[9px] font-black uppercase text-emerald-400 block">Total Vendido</span>
+                  <span className="text-base sm:text-lg font-black text-emerald-300 font-mono">{formatCurrency(counts.totalSoldValue)}</span>
+                  <span className="text-[10px] text-slate-400 block mt-0.5">
+                    {counts.sold} baixa(s) marcada(s)
+                  </span>
                 </div>
                 <div className="bg-slate-950/70 border border-pink-500/25 rounded-2xl p-3">
-                  <span className="text-[9px] font-black uppercase text-pink-400 block">Vendidas (Baixadas)</span>
-                  <span className="text-xl font-black text-pink-300 font-mono">{counts.sold}</span>
-                </div>
-                <div className="bg-slate-950/70 border border-white/10 rounded-2xl p-3">
-                  <span className="text-[9px] font-black uppercase text-slate-400 block">Estoque (Preço Custo)</span>
-                  <span className="text-sm sm:text-base font-black text-slate-200 font-mono">{formatCurrency(counts.stockCost)}</span>
-                </div>
-                <div className="bg-slate-950/70 border border-amber-500/25 rounded-2xl p-3 col-span-2 md:col-span-1">
-                  <span className="text-[9px] font-black uppercase text-amber-400 block">Estoque (Preço Venda)</span>
-                  <span className="text-sm sm:text-base font-black text-amber-300 font-mono">{formatCurrency(counts.stockRetail)}</span>
+                  <span className="text-[9px] font-black uppercase text-pink-400 block">Lucro Bruto (Vend.)</span>
+                  <span className="text-base sm:text-lg font-black text-pink-300 font-mono">{formatCurrency(counts.soldGrossProfit)}</span>
+                  <span className="text-[10px] text-slate-400 block mt-0.5">
+                    Custo invest.: {formatCurrency(counts.soldCostInvested)}
+                  </span>
                 </div>
               </div>
+
+              {counts.missingCostCount > 0 && (
+                <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl px-3.5 py-2.5 flex items-start gap-2 text-[11px] text-amber-200">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>{counts.missingCostCount} peça(s)</strong> estão sem <strong>Preço de Custo</strong> preenchido.
+                    Assim como no Compras Inteligente PDV, o cálculo de <strong>Lucro Bruto</strong> soma somente as peças vendidas com custo informado.
+                  </span>
+                </div>
+              )}
 
               {/* Quick Automations Bar */}
               <div className="bg-slate-950/60 border border-white/10 rounded-2xl p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -864,7 +909,7 @@ Body JSON:
                   <div className="flex items-center gap-2 text-xs text-amber-200 font-bold">
                     <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
                     <span>
-                      {pendingPushCount} peça(s) vendida(s) no balcão ainda precisam atualizar o site. Clique em "Sincronizar Agora".
+                      {pendingPushCount} peça(s) vendida(s) no balcão ainda não foram baixadas no site. Toque em <strong>"Sincronizar Agora"</strong> aqui e depois em <strong>"Sincronizar PDV"</strong> no Compras Inteligente PDV para igualar os totais!
                     </span>
                   </div>
                 </div>
@@ -949,7 +994,14 @@ Body JSON:
                                   </div>
                                 )}
                                 <div>
-                                  <div className="font-black text-white text-xs">{piece.name}</div>
+                                  <div className="font-black text-white text-xs flex flex-wrap items-center gap-1.5">
+                                    <span>{piece.name}</span>
+                                    {piece.status === "available" && (Number(piece.quantity) || 1) > 1 && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[9px] font-mono">
+                                        {piece.quantity} un.
+                                      </span>
+                                    )}
+                                  </div>
                                   <div className="text-[10px] text-slate-400">
                                     {piece.sku ? `Cód: ${piece.sku} • ` : ""}
                                     {piece.brand || piece.condition || "Peça Única"}
@@ -962,7 +1014,13 @@ Body JSON:
                                 {piece.size || "Único"}
                               </span>
                             </td>
-                            <td className="p-3 font-mono text-slate-300">{formatCurrency(piece.buyCost || 0)}</td>
+                            <td className="p-3 font-mono text-slate-300">
+                              {(piece.buyCost || 0) > 0 ? (
+                                formatCurrency(piece.buyCost || 0)
+                              ) : (
+                                <span className="text-[10px] text-amber-400 font-bold">Sem custo</span>
+                              )}
+                            </td>
                             <td className="p-3 font-mono font-bold text-emerald-300">{formatCurrency(piece.salePrice || 0)}</td>
                             <td className="p-3 text-[10px] font-bold uppercase">
                               {piece.source === "both" ? (
