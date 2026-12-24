@@ -13615,10 +13615,10 @@ Formate o resultado com cabeçalhos atraentes, listas fáceis de ler, negritos e
                 ? "bg-pink-600 hover:bg-pink-500 text-white border-pink-400 shadow-md"
                 : "bg-slate-950 text-pink-300 border-pink-500/25 hover:text-white"
             }`}
-            title="Sincronizar estoque, vendas e baixas do Site Brechó"
+            title="Sincronizar estoque, vendas e baixas da sua Loja Online (Moda Nova, Brechó e Comércio)"
           >
             <Globe className="w-4 h-4 shrink-0" />
-            <span>👗 Site Brechó</span>
+            <span>🛍️ Loja Online</span>
           </button>
 
           <button

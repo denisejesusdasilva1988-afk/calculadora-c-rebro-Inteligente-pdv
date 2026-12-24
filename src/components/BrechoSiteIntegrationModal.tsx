@@ -20,7 +20,10 @@ import {
   LogIn,
   FileSpreadsheet,
   KeyRound,
-  PackageCheck
+  PackageCheck,
+  MessageCircle,
+  ExternalLink,
+  Edit3
 } from "lucide-react";
 import {
   BrechoSiteConfig,
@@ -44,6 +47,7 @@ import {
   computeBrechoAccountingSnapshot
 } from "../utils/brechoSiteSync";
 import { getScopedItem, setScopedItem } from "../utils/userScopedStorage";
+import { loadCompanyProfile } from "../utils/companyProfile";
 
 interface BrechoSiteIntegrationModalProps {
   isOpen: boolean;
@@ -97,15 +101,22 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
   const [externalAuthEmail, setExternalAuthEmail] = useState<string | null>(null);
   const [firebaseSyncError, setFirebaseSyncError] = useState<string | null>(null);
   const [pendingPushCount, setPendingPushCount] = useState(0);
+  const [isEditingPromoBanner, setIsEditingPromoBanner] = useState(false);
+  const [promoUrlInput, setPromoUrlInput] = useState("");
+  const [promoWhatsappInput, setPromoWhatsappInput] = useState("");
 
   useEffect(() => {
     if (!isOpen) return;
     const loaded = loadBrechoSiteConfig(userId);
+    const company = loadCompanyProfile(userId);
     setConfig(loaded);
     setPieces(loadSyncedSitePieces(userId));
     setSyncedSaleIds(loadSyncedSaleIds(userId));
     setExternalAuthEmail(getExternalBrechoUserEmail(loaded.firebaseConfig));
     setFirebaseSyncError(null);
+    setPromoUrlInput(loaded.showcaseSiteUrl || loaded.siteUrl || company.website || "");
+    setPromoWhatsappInput(loaded.bannerWhatsapp || company.whatsapp || "");
+    setIsEditingPromoBanner(false);
   }, [isOpen, userId]);
 
   useEffect(() => {
@@ -552,7 +563,7 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
         imageUrl: piece.imageUrl,
         status: piece.status
       });
-      showNotification(`Peça "${piece.name}" publicada no Site Brechó (ID: ${newDocId.slice(0, 8)})! 🌐✨`, "success");
+      showNotification(`Peça "${piece.name}" publicada na Loja Online (ID: ${newDocId.slice(0, 8)})! 🌐✨`, "success");
       handleSyncNow();
     } catch (err: any) {
       showNotification(`Não foi possível publicar no Firebase do site: ${err?.message || err}`, "error");
@@ -620,7 +631,7 @@ export const BrechoSiteIntegrationModal: React.FC<BrechoSiteIntegrationModalProp
   const webhookEndpoint = `${originUrl}/api/brecho-site/webhook`;
   const outboundEndpoint = `${originUrl}/api/brecho-site/outbound?storeId=${encodeURIComponent(config.storeSyncId || "loja_brecho")}`;
 
-  const aiStudioPrompt = `Integre meu site de Brechó com meu sistema Calculadora Cérebro PDV usando fetch:
+  const aiStudioPrompt = `Integre meu site de Loja Online (roupas novas, brechó ou catálogo) com meu sistema Calculadora Cérebro PDV usando fetch:
 
 1) Sempre que eu cadastrar uma peça ou marcar uma peça como VENDIDA no meu site, envie um POST para:
 URL: ${webhookEndpoint}
@@ -649,58 +660,201 @@ Body JSON:
 
 2) Crie também um botão "Sincronizar Baixas da Loja Física" que lê GET ${outboundEndpoint} com o mesmo header X-Brecho-Token e marca no Firestore do meu site como "sold" todas as peças vendidas no balcão do PDV.`;
 
+  const safeHttpUrl = (raw?: string): string => {
+    const trimmed = (raw || "").trim();
+    if (!trimmed) return "";
+    const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    try {
+      const parsed = new URL(candidate);
+      return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : "";
+    } catch {
+      return "";
+    }
+  };
+
+  const DEFAULT_SHOWCASE_URL = "https://ais-pre-7suth6gfu74c24ywgz2wun-436964211905.us-west2.run.app";
+  const companyProfile = useMemo(() => loadCompanyProfile(userId), [userId, isOpen]);
+  const showcaseUrl = safeHttpUrl(config.showcaseSiteUrl || config.siteUrl || companyProfile.website || DEFAULT_SHOWCASE_URL);
+  const rawWhatsappDigits = (config.bannerWhatsapp || companyProfile.whatsapp || "").replace(/\D/g, "");
+  const whatsappFullDigits =
+    rawWhatsappDigits.length >= 10
+      ? rawWhatsappDigits.startsWith("55")
+        ? rawWhatsappDigits
+        : `55${rawWhatsappDigits}`
+      : "";
+  const whatsappHref = whatsappFullDigits
+    ? `https://wa.me/${whatsappFullDigits}?text=${encodeURIComponent("Olá! Quero conhecer o app Compras Inteligentes PDV integrado com a Calculadora Cérebro PDV por R$ 29,90!")}`
+    : "";
+
+  const handleSavePromoBanner = () => {
+    const cleanedUrl = promoUrlInput.trim() ? safeHttpUrl(promoUrlInput.trim()) : "";
+    if (promoUrlInput.trim() && !cleanedUrl) {
+      showNotification("Informe um link válido (ex: https://...).", "error");
+      return;
+    }
+    const cleanedPhone = promoWhatsappInput.replace(/\D/g, "");
+    if (promoWhatsappInput.trim() && cleanedPhone.length < 10) {
+      showNotification("Informe um número de WhatsApp com DDD válido.", "error");
+      return;
+    }
+    updateConfig((prev) => ({
+      ...prev,
+      showcaseSiteUrl: cleanedUrl,
+      siteUrl: cleanedUrl || prev.siteUrl,
+      bannerWhatsapp: cleanedPhone
+    }));
+    setIsEditingPromoBanner(false);
+    showNotification("Link da vitrine e WhatsApp salvos no banner! ✅", "success");
+  };
+
   if (!isOpen) return null;
 
   return (
     <div
-      className="fixed inset-0 z-[100] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4"
+      className="fixed inset-0 z-[100] bg-slate-950/85 backdrop-blur-md flex items-start lg:items-center justify-center p-2 sm:p-4 overflow-y-auto overscroll-contain touch-pan-y"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-slate-900 border border-pink-500/30 rounded-3xl w-full max-w-5xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden text-slate-100">
+      <div className="bg-slate-900 border border-pink-500/30 rounded-3xl w-full max-w-5xl max-h-[calc(100dvh-16px)] lg:max-h-[92dvh] flex flex-col shadow-2xl overflow-y-auto lg:overflow-hidden overscroll-contain touch-pan-y my-auto text-slate-100">
         {/* Header */}
-        <div className="shrink-0 p-4 sm:p-5 bg-gradient-to-r from-slate-900 via-pink-950/35 to-slate-900 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start sm:items-center gap-3 text-left">
-            <div className="p-2.5 rounded-2xl bg-pink-500/20 border border-pink-500/30 text-pink-400 shrink-0">
-              <Globe className="w-6 h-6" />
+        <div className="shrink-0 p-3.5 sm:p-5 bg-gradient-to-r from-slate-900 via-pink-950/35 to-slate-900 border-b border-white/10 space-y-2.5 sm:space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+            <div className="flex items-start sm:items-center gap-3 text-left">
+              <div className="p-2.5 rounded-2xl bg-pink-500/20 border border-pink-500/30 text-pink-400 shrink-0">
+                <Globe className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-white">
+                  Integração Loja Online ↔ Calculadora Cérebro PDV
+                </h2>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  Para loja de roupas novas, brechó ou comércio em geral — controle estoque, dê baixa automática e alimente sua contabilidade sem retrabalho.
+                </p>
+              </div>
             </div>
-            <div>
-              <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-white flex flex-wrap items-center gap-2">
-                <span>Integração Site Brechó ↔ Calculadora Cérebro PDV</span>
-                <span className="px-2 py-0.5 text-[9px] rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                  AI Studio + Firebase + GitHub
-                </span>
-              </h2>
-              <p className="text-[11px] text-slate-300 mt-0.5">
-                Conte seu estoque, dê baixa automática quando vender no site ou no balcão e alimente sua contabilidade sem retrabalho.
-              </p>
+
+            <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
+              <button
+                type="button"
+                onClick={handleSyncNow}
+                disabled={isSyncingNow}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 cursor-pointer disabled:opacity-60 active:scale-95"
+              >
+                <RefreshCw className={`w-4 h-4 ${isSyncingNow ? "animate-spin" : ""}`} />
+                <span>{isSyncingNow ? "Sincronizando..." : "Sincronizar Agora"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Fechar janela de integração"
+                className="min-w-[42px] min-h-[42px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 self-end sm:self-center">
-            <button
-              type="button"
-              onClick={handleSyncNow}
-              disabled={isSyncingNow}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 cursor-pointer disabled:opacity-60 active:scale-95"
-            >
-              <RefreshCw className={`w-4 h-4 ${isSyncingNow ? "animate-spin" : ""}`} />
-              <span>{isSyncingNow ? "Sincronizando..." : "Sincronizar Agora"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Fechar janela de integração"
-              className="min-w-[42px] min-h-[42px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
+          {/* Promotional Banner: Compras Inteligentes PDV + Calculadora Cérebro PDV */}
+          <div className="rounded-2xl bg-gradient-to-r from-emerald-600/20 via-pink-600/20 to-amber-500/20 border border-emerald-400/35 px-3.5 py-3 space-y-2 text-left">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
+                  <p className="text-xs sm:text-sm font-black text-white uppercase tracking-wide">
+                    Compras Inteligentes PDV + Calculadora Cérebro PDV
+                  </p>
+                  <span className="px-2 py-0.5 rounded-lg bg-emerald-500 text-slate-950 text-[10px] font-black uppercase">
+                    R$ 29,90
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-200 leading-snug">
+                  Sua vitrine online integrada ao estoque, baixas e lucro do seu PDV — também na <strong>Play Store</strong> por apenas <strong>R$ 29,90</strong>!
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <a
+                  href={showcaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white text-[11px] font-black uppercase flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Abrir Vitrine</span>
+                </a>
+
+                {whatsappHref ? (
+                  <a
+                    href={whatsappHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black uppercase flex items-center gap-1.5"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>WhatsApp</span>
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingPromoBanner(true)}
+                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black uppercase flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>WhatsApp</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setIsEditingPromoBanner((v) => !v)}
+                  title="Editar link da vitrine e WhatsApp do banner"
+                  aria-label="Editar link da vitrine e WhatsApp do banner"
+                  className="min-h-[36px] min-w-[36px] rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-white/15 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {isEditingPromoBanner && (
+              <div className="pt-2 border-t border-white/10 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="url"
+                  value={promoUrlInput}
+                  onChange={(e) => setPromoUrlInput(e.target.value)}
+                  placeholder={DEFAULT_SHOWCASE_URL}
+                  className="bg-slate-950/90 border border-white/15 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-pink-400"
+                />
+                <input
+                  type="tel"
+                  value={promoWhatsappInput}
+                  onChange={(e) => setPromoWhatsappInput(e.target.value)}
+                  placeholder="Seu WhatsApp com DDD (ex: 21999999999)"
+                  className="bg-slate-950/90 border border-white/15 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={handleSavePromoBanner}
+                    className="flex-1 px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black uppercase cursor-pointer"
+                  >
+                    Salvar Banner
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingPromoBanner(false)}
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
+                  >
+                    Fechar
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="shrink-0 px-4 pt-3 pb-2 bg-slate-950/60 border-b border-white/5 flex gap-2 overflow-x-auto no-scrollbar">
+        <div className="shrink-0 sticky top-0 z-20 lg:static px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-2 bg-slate-950/95 backdrop-blur-md border-b border-white/10 flex gap-2 overflow-x-auto no-scrollbar">
           {[
             { id: "estoque_baixas", label: "1. Contar Estoque & Baixas", icon: PackageCheck },
             { id: "firebase_site", label: "2. Conectar Firebase do Site", icon: Database },
@@ -728,7 +882,7 @@ Body JSON:
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5 text-left">
+        <div className="lg:flex-1 lg:overflow-y-auto min-h-0 p-3.5 sm:p-5 space-y-5 text-left pb-8 sm:pb-6">
           {/* Quick Token Strip — Always visible so user immediately finds "Gerar Token Seguro" & X-Brecho-Token */}
           <div className="bg-gradient-to-r from-emerald-950/60 via-slate-950/80 to-slate-950/80 border border-emerald-500/35 rounded-2xl p-3.5 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -949,7 +1103,7 @@ Body JSON:
 
               {/* Pieces Table */}
               <div className="bg-slate-950/60 border border-white/10 rounded-2xl overflow-hidden">
-                <div className="overflow-x-auto max-h-[340px]">
+                <div className="overflow-x-auto lg:max-h-[340px]">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-950 text-[10px] uppercase text-slate-400 border-b border-white/10 sticky top-0">
                       <tr>
@@ -1083,7 +1237,7 @@ Body JSON:
                   Como pegar a configuração do seu site no Google AI Studio / GitHub:
                 </h3>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Abra o projeto do seu <strong>Site do Brechó</strong> no Google AI Studio ou no GitHub, abra o arquivo{" "}
+                  Abra o projeto da sua <strong>Loja Online</strong> no Google AI Studio ou no GitHub, abra o arquivo{" "}
                   <code className="px-1.5 py-0.5 rounded bg-slate-950 text-amber-300">firebase-applet-config.json</code> (ou onde está o{" "}
                   <code className="px-1.5 py-0.5 rounded bg-slate-950 text-amber-300">firebaseConfig</code>), copie o conteúdo e cole abaixo.
                 </p>
@@ -1195,7 +1349,7 @@ Body JSON:
                       type="url"
                       value={config.siteUrl}
                       onChange={(e) => updateConfig((p) => ({ ...p, siteUrl: e.target.value }))}
-                      placeholder="https://meubrecho..."
+                      placeholder="https://minhaloja..."
                       className="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
                     />
                   </div>
@@ -1265,7 +1419,7 @@ Body JSON:
                         onClick={() =>
                           copyText(
                             "rules_prompt",
-                            `Verifique no código e no firestore.rules do meu site qual é o nome exato da coleção onde ficam as peças do brechó e garanta que a leitura pública das peças disponíveis/vendidas (ou leitura autenticada para meu e-mail) esteja liberada no firestore.rules e faça deploy das regras.`,
+                            `Verifique no código e no firestore.rules do meu site qual é o nome exato da coleção onde ficam as peças/produtos da loja e garanta que a leitura pública dos itens disponíveis/vendidos (ou leitura autenticada para meu e-mail) esteja liberada no firestore.rules e faça deploy das regras.`,
                             "Prompt de liberação"
                           )
                         }
@@ -1314,7 +1468,7 @@ Body JSON:
                   <div>
                     <h3 className="text-xs font-black uppercase text-emerald-300 flex items-center gap-1.5">
                       <KeyRound className="w-4 h-4" />
-                      Integração em Tempo Real — Compras Inteligente PDV / Site Brechó
+                      Integração em Tempo Real — Compras Inteligentes PDV / Loja Online
                     </h3>
                     <p className="text-[11px] text-slate-300 mt-0.5">
                       Clique em <strong>Gerar Token Seguro</strong> para criar e exibir o{" "}
@@ -1487,7 +1641,7 @@ Body JSON:
                   <p className="text-xs text-slate-300">
                     Você tem <strong>{accounting.availablePieces} peças disponíveis</strong> avaliadas em{" "}
                     <strong className="text-emerald-300">{formatCurrency(accounting.stockRetailValue)}</strong> de venda
-                    (custo investido de <strong>{formatCurrency(accounting.stockCostValue)}</strong>). Todos os cálculos do Brechó ficam 100% separados do Ferro Velho.
+                    (custo investido de <strong>{formatCurrency(accounting.stockCostValue)}</strong>). Todos os cálculos da Loja Online (Moda Nova, Brechó e Catálogo) ficam 100% separados do Ferro Velho.
                   </p>
                 </div>
                 {onOpenContabilidade && (

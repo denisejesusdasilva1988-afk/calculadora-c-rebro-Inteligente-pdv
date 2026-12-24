@@ -54,6 +54,8 @@ export interface BrechoSiteConfig {
   webhookToken: string;
   autoWriteOffInPdv: boolean;
   autoMarkSoldOnSite: boolean;
+  showcaseSiteUrl?: string;
+  bannerWhatsapp?: string;
   lastSyncAt?: string;
   lastSyncSummary?: string;
 }
@@ -853,10 +855,10 @@ export function reconcileBrechoSiteWithStore(params: {
         price: piece.salePrice,
         costPrice: piece.buyCost,
         niche: "brecho",
-        category: "Moda Sustentável (Site)",
+        category: "Moda & Loja Online",
         size: piece.size || "Único",
         brand: piece.brand || "",
-        description: piece.condition ? `Estado: ${piece.condition}` : "Sincronizado do Site Brechó",
+        description: piece.condition ? `Estado: ${piece.condition}` : "Sincronizado da Loja Online",
         quickCode: piece.sku || "",
         imageUrl: piece.imageUrl || "",
         isSinglePiece: pieceQty <= 1,
@@ -937,12 +939,12 @@ export function reconcileBrechoSiteWithStore(params: {
         id: `pdv_tx_site_${piece.externalId}_${validTs}`,
         type: "entrada",
         amount: piece.salePrice,
-        description: `🛍️ Venda Site Brechó: ${piece.name}${piece.size ? ` (Tam ${piece.size})` : ""}`,
+        description: `🛍️ Venda Loja Online: ${piece.name}${piece.size ? ` (Tam ${piece.size})` : ""}`,
         paymentMethod,
         category: "venda",
         date: new Date(validTs).toLocaleString("pt-BR"),
         timestamp: validTs,
-        clientName: piece.customerName || "Cliente Site Brechó",
+        clientName: piece.customerName || "Cliente Loja Online",
         source: "site_brecho",
         nicheTag: "brecho",
         externalSiteId: piece.externalId,
@@ -1110,7 +1112,7 @@ export function computeBrechoAccountingSnapshot(userId?: string | null): BrechoA
     const d = new Date(tx.timestamp || Date.now());
     if (d.getMonth() !== curMonth || d.getFullYear() !== curYear) return;
 
-    const isSiteSale = tx.source === "site_brecho" || descLower.includes("site brechó");
+    const isSiteSale = tx.source === "site_brecho" || descLower.includes("site brechó") || descLower.includes("loja online");
     const hasBrechoItem =
       Array.isArray(tx.items) &&
       tx.items.some(

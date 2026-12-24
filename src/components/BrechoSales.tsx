@@ -3283,7 +3283,7 @@ ${emitenteNome.trim() ? `Obrigado por sua preferência e confiança! ❤️` : `
                           className="text-[10px] font-black uppercase tracking-widest bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-3.5 py-2 rounded-lg transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer shadow-lg shadow-emerald-500/20"
                         >
                           <Globe className="w-3.5 h-3.5" />
-                          <span>🌐 Integrar Site Brechó (Estoque &amp; Baixas)</span>
+                          <span>🌐 Integrar Loja Online (Estoque &amp; Baixas)</span>
                         </button>
                         <button
                           type="button"

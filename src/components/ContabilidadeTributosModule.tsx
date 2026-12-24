@@ -1050,7 +1050,7 @@ export const ContabilidadeTributosModule: React.FC<ContabilidadeTributosProps> =
         </div>
       </div>
 
-      {/* RESUMO CONTÁBIL INTEGRADO: SITE BRECHÓ + PDV LOJA FÍSICA */}
+      {/* RESUMO CONTÁBIL INTEGRADO: LOJA ONLINE + PDV LOJA FÍSICA */}
       {(() => {
         const brechoSnap = computeBrechoAccountingSnapshot(userId);
         if (brechoSnap.totalPieces === 0 && brechoSnap.monthRevenueTotal === 0) return null;
@@ -1059,7 +1059,7 @@ export const ContabilidadeTributosModule: React.FC<ContabilidadeTributosProps> =
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="px-2.5 py-0.5 bg-pink-500/20 text-pink-300 border border-pink-500/30 rounded-full text-[10px] font-black uppercase tracking-wider">
-                  👗 Brechó Integrado (Site + Balcão PDV)
+                  🛍️ Loja Online Integrada (Site + Balcão PDV)
                 </span>
                 <span className="text-[10px] text-slate-400 font-mono">
                   Estoque: {brechoSnap.availablePieces} disponíveis ({formatCurrency(brechoSnap.stockRetailValue)})
